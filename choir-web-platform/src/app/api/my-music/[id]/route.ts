@@ -5,7 +5,9 @@ import {
   renameSavedScore,
   updateSavedScoreContent,
   updateLastTempoPercent,
+  updateTempoPreference,
 } from "@/lib/server/my-music-db";
+import { normalizeTempoPreference, type TempoPreference } from "@/lib/tempo-settings";
 import {
   applyManualCorrections,
   normalizeManualCorrections,
@@ -47,6 +49,10 @@ export async function PATCH(
         tempoPercent: number;
       }
     | {
+        action: "saveTempoPreference";
+        preference: TempoPreference;
+      }
+    | {
         action: "updateAssignments";
         assignments: Record<string, AssignablePartId>;
       }
@@ -75,6 +81,12 @@ export async function PATCH(
     renameSavedScore(id, title);
   } else if (body.action === "updateTempo") {
     updateLastTempoPercent(id, body.tempoPercent);
+  } else if (body.action === "saveTempoPreference") {
+    const preference = normalizeTempoPreference(body.preference);
+    if (preference.tempoMode === "fixed" && preference.fixedBpm == null) {
+      return NextResponse.json({ message: "Enter a BPM between 30 and 300." }, { status: 400 });
+    }
+    updateTempoPreference(id, preference);
   } else {
     const corrections = normalizeManualCorrections(existing.manualCorrections);
 

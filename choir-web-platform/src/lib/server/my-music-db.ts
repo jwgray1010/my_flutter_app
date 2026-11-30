@@ -418,6 +418,34 @@ export function renameSavedScore(id: string, title: string) {
     .run(title, new Date().toISOString(), id);
 }
 
+export function updateTempoPreference(
+  id: string,
+  preference: { tempoMode: "follow-score" | "fixed"; fixedBpm: number | null; rehearsalSpeedPercent: number }
+) {
+  const existing = getSavedScoreById(id);
+  if (!existing) {
+    return null;
+  }
+  const corrections = normalizeManualCorrections(existing.manualCorrections);
+  corrections.tempoPreference = preference;
+  const database = getDb();
+  database
+    .prepare(
+      `
+      UPDATE saved_scores
+      SET manual_corrections_json = ?, last_used_tempo_percent = ?, updated_at = ?
+      WHERE id = ?
+      `
+    )
+    .run(
+      JSON.stringify(corrections),
+      Math.max(50, Math.min(150, Math.round(preference.rehearsalSpeedPercent))),
+      new Date().toISOString(),
+      id
+    );
+  return getSavedScoreById(id);
+}
+
 export function updateLastTempoPercent(id: string, tempoPercent: number) {
   const database = getDb();
   database

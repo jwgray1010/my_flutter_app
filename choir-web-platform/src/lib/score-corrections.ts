@@ -1,4 +1,5 @@
 import { populatePartRanges } from "@/lib/musicxml";
+import { normalizeTempoPreference } from "@/lib/tempo-settings";
 import type {
   AssignablePartId,
   CanonicalPartId,
@@ -13,6 +14,7 @@ export function emptyManualCorrections(): ManualScoreCorrections {
     measureNumberAnchor: null,
     boundaryFlags: [],
     measurePartEdits: [],
+    tempoPreference: normalizeTempoPreference(undefined),
   };
 }
 
@@ -34,6 +36,7 @@ export function normalizeManualCorrections(raw: unknown): ManualScoreCorrections
         : null,
     boundaryFlags: Array.isArray(candidate.boundaryFlags) ? candidate.boundaryFlags : [],
     measurePartEdits: Array.isArray(candidate.measurePartEdits) ? candidate.measurePartEdits : [],
+    tempoPreference: normalizeTempoPreference(candidate.tempoPreference),
   };
 }
 
