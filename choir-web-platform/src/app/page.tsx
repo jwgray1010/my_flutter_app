@@ -1,7 +1,19 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
+import { TempoSettingsPanel } from "@/components/tempo-settings-panel";
 import { ScorePlayer, type PlaybackSnapshot } from "@/lib/score-player";
+import {
+  buildTempoClock,
+  clampSpeed,
+  defaultTempoPreference,
+  LABELED_DEFAULT_BPM,
+  parseBpmInput,
+  playbackBpm,
+  readPrintedTempoRegions,
+  tempoAt,
+  type TempoPreference,
+} from "@/lib/tempo-settings";
 import type {
   AssignablePartId,
   CanonicalPartId,
@@ -26,6 +38,8 @@ const initialSnapshot: PlaybackSnapshot = {
   currentBeat: 0,
   currentMeasure: 1,
   tempoPercent: 100,
+  effectiveBpm: null,
+  tempoMode: "follow-score",
   countInMeasures: 1,
   loopStartMeasure: null,
   loopEndMeasure: null,
@@ -96,7 +110,34 @@ export default function Home() {
   const uploadInputRef = useRef<HTMLInputElement>(null);
   const replaceInputRef = useRef<HTMLInputElement>(null);
   const playerRef = useRef<ScorePlayer | null>(null);
-  const pendingTempoPercentRef = useRef<number | null>(null);
+  const [tempoPreference, setTempoPreference] = useState<TempoPreference>(defaultTempoPreference);
+  const [bpmDraft, setBpmDraft] = useState("");
+  const [bpmDirty, setBpmDirty] = useState(false);
+  const [bpmError, setBpmError] = useState<string | null>(null);
+  const printedRegions = useMemo(
+    () => readPrintedTempoRegions(score?.rawMusicXml ?? ""),
+    [score?.rawMusicXml]
+  );
+  const tempoClock = useMemo(
+    () => buildTempoClock(tempoPreference, printedRegions),
+    [printedRegions, tempoPreference]
+  );
+  const tempoClockRef = useRef(tempoClock);
+  const printedBpm = printedRegions[0]?.bpm ?? null;
+  const measureBpm = tempoAt(printedRegions, snapshot.currentBeat);
+  const effectiveBpm = playbackBpm(tempoClock, snapshot.currentBeat);
+  const derivedBpmDraft =
+    tempoPreference.tempoMode === "fixed" && tempoPreference.fixedBpm != null
+      ? String(tempoPreference.fixedBpm)
+      : measureBpm == null
+        ? ""
+        : String(Math.round(measureBpm * 100) / 100);
+  const shownBpmDraft = bpmDirty ? bpmDraft : derivedBpmDraft;
+
+  useEffect(() => {
+    tempoClockRef.current = tempoClock;
+    playerRef.current?.setTempoClock(tempoClock);
+  }, [tempoClock]);
 
   useEffect(() => {
     if (typeof window === "undefined") {
@@ -130,10 +171,7 @@ export default function Home() {
     playerRef.current?.dispose();
     playerRef.current = player;
     player.setCountInMeasures(countInMeasures);
-    if (pendingTempoPercentRef.current != null) {
-      player.setTempoPercent(pendingTempoPercentRef.current);
-      pendingTempoPercentRef.current = null;
-    }
+    player.setTempoClock(tempoClockRef.current);
     const unsub = player.onUpdate((next) => setSnapshot(next));
     return () => {
       unsub();
@@ -210,7 +248,16 @@ export default function Home() {
       setSelectedParts(defaultSelectedPartsFromScore(item.parsedScore));
       setScore(item.parsedScore);
       setCurrentScoreId(item.id);
-      pendingTempoPercentRef.current = item.lastUsedTempoPercent;
+      const loaded = item.manualCorrections.tempoPreference ?? defaultTempoPreference();
+      setTempoPreference({
+        ...loaded,
+        rehearsalSpeedPercent:
+          loaded.rehearsalSpeedPercent === 100 && item.lastUsedTempoPercent !== 100
+            ? clampSpeed(item.lastUsedTempoPercent)
+            : loaded.rehearsalSpeedPercent,
+      });
+      setBpmDirty(false);
+      setBpmError(null);
       setDiagnostics({
         lowConfidence: item.recognitionWarnings.length > 0,
         warnings: item.recognitionWarnings,
@@ -402,6 +449,10 @@ export default function Home() {
       setLoadedScoreRecord(null);
       setAssignmentDraft({});
       setScore(null);
+      setTempoPreference(defaultTempoPreference());
+      setBpmDraft("");
+      setBpmDirty(false);
+      setBpmError(null);
       setDiagnostics(null);
     }
     await refreshSavedMusic();
@@ -484,24 +535,128 @@ export default function Home() {
     playerRef.current?.setLoopRange(start, end);
   };
 
-  const persistTempoPercent = useCallback(
-    async (tempoPercent: number) => {
+  const persistTempoPreference = useCallback(
+    async (preference: TempoPreference) => {
       if (!currentScoreId) {
         return;
       }
-      await fetch(`/api/my-music/${currentScoreId}`, {
+      const response = await fetch(`/api/my-music/${currentScoreId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "updateTempo", tempoPercent }),
+        body: JSON.stringify({ action: "saveTempoPreference", preference }),
       });
+      if (!response.ok) {
+        const body = (await response.json()) as { message?: string };
+        setBpmError(body.message ?? "Could not save the tempo.");
+      }
     },
     [currentScoreId]
   );
 
-  const adjustTempo = (delta: number) => {
-    playerRef.current?.adjustTempoPercent(delta);
-    const nextTempo = Math.max(50, Math.min(120, Math.round(snapshot.tempoPercent + delta)));
-    void persistTempoPercent(nextTempo);
+  const applyBpmText = (value: string) => {
+    if (value.trim() === derivedBpmDraft) {
+      setBpmDirty(false);
+      return tempoPreference;
+    }
+    const parsed = parseBpmInput(value);
+    if ("error" in parsed) {
+      setBpmError(parsed.error);
+      setBpmDirty(true);
+      setBpmDraft(value);
+      return null;
+    }
+    const next: TempoPreference = {
+      ...tempoPreference,
+      tempoMode: "fixed",
+      fixedBpm: parsed.bpm,
+    };
+    setBpmError(null);
+    setBpmDirty(false);
+    setTempoPreference(next);
+    return next;
+  };
+
+  const changeTempoMode = (mode: TempoPreference["tempoMode"]) => {
+    setBpmError(null);
+    setBpmDirty(false);
+    setTempoPreference((current) => {
+      if (mode === "fixed" && current.fixedBpm == null) {
+        const seeded = measureBpm ?? printedBpm;
+        return { ...current, tempoMode: "fixed", fixedBpm: seeded };
+      }
+      return { ...current, tempoMode: mode };
+    });
+  };
+
+  const changeRehearsalSpeed = (delta: number) => {
+    setTempoPreference((current) => ({
+      ...current,
+      rehearsalSpeedPercent: clampSpeed(current.rehearsalSpeedPercent + delta),
+    }));
+  };
+
+  const resetTempo = () => {
+    const next = defaultTempoPreference();
+    setBpmDirty(false);
+    setTempoPreference(next);
+    setBpmError(null);
+    void persistTempoPreference(next);
+  };
+
+  const saveTempo = () => {
+    const next = applyBpmText(bpmDirty ? bpmDraft : shownBpmDraft);
+    if (!next) {
+      return;
+    }
+    void persistTempoPreference(next);
+    setFeedbackMessage("Tempo saved for this song.");
+  };
+
+  const useLabeledDefaultTempo = () => {
+    const next: TempoPreference = {
+      ...tempoPreference,
+      tempoMode: "fixed",
+      fixedBpm: LABELED_DEFAULT_BPM,
+    };
+    setBpmDirty(false);
+    setTempoPreference(next);
+    setBpmDraft(String(LABELED_DEFAULT_BPM));
+    setBpmError(null);
+  };
+
+  const togglePlay = () => {
+    const preference = applyBpmText(bpmDirty ? bpmDraft : shownBpmDraft);
+    if (!preference) {
+      return;
+    }
+    const clock = buildTempoClock(preference, printedRegions);
+    if (playbackBpm(clock, snapshot.currentBeat) == null) {
+      setBpmError("Tempo not detected — set BPM");
+      return;
+    }
+    playerRef.current?.setTempoClock(clock);
+    playerRef.current?.togglePlayPause();
+  };
+
+  const tempoPanel = {
+    preference: tempoPreference,
+    bpmDraft: shownBpmDraft,
+    bpmError,
+    printedBpm,
+    measureBpm,
+    effectiveBpm,
+    onDraft: (value: string) => {
+      setBpmDirty(true);
+      setBpmDraft(value);
+    },
+    onCommitDraft: (value: string) => {
+      applyBpmText(value);
+    },
+    onMode: changeTempoMode,
+    onSpeed: changeRehearsalSpeed,
+    onReset: resetTempo,
+    onSave: saveTempo,
+    onUseDefault: useLabeledDefaultTempo,
   };
 
   const savePartAssignments = async (assignments: Record<string, AssignablePartId>) => {
@@ -651,16 +806,26 @@ export default function Home() {
     if (!Number.isFinite(target)) {
       return;
     }
-    playerRef.current?.setLoopRange(target, target);
-    playerRef.current?.seekToMeasure(target);
-    void playerRef.current?.play();
+    if (!playerRef.current?.tempoReady()) {
+      setBpmError("Tempo not detected — set BPM");
+      setFeedbackMessage("Tempo not detected — set BPM");
+      return;
+    }
+    playerRef.current.setLoopRange(target, target);
+    playerRef.current.seekToMeasure(target);
+    void playerRef.current.play();
   };
 
   const playReviewPart = () => {
+    if (!playerRef.current?.tempoReady()) {
+      setBpmError("Tempo not detected — set BPM");
+      setFeedbackMessage("Tempo not detected — set BPM");
+      return;
+    }
     setSelectedParts(new Set<CanonicalPartId>([reviewPart]));
     const firstMeasure = score?.measures[0]?.displayNumber ?? 1;
-    playerRef.current?.seekToMeasure(firstMeasure);
-    void playerRef.current?.play();
+    playerRef.current.seekToMeasure(firstMeasure);
+    void playerRef.current.play();
   };
 
   const voiceDetections = score?.parts ?? [];
@@ -705,15 +870,14 @@ export default function Home() {
             setLoopEndMeasure={setLoopEndMeasure}
             countInMeasures={countInMeasures}
             onSetCountInMeasures={setCountInMeasures}
-            onTogglePlay={() => playerRef.current?.togglePlayPause()}
+            onTogglePlay={togglePlay}
             onBack1={() => jumpByMeasures(-1)}
             onBack2={() => jumpByMeasures(-2)}
             onBack4={() => jumpByMeasures(-4)}
             onForward1={() => jumpByMeasures(1)}
             onForward2={() => jumpByMeasures(2)}
             onForward4={() => jumpByMeasures(4)}
-            onTempoDown={() => adjustTempo(-5)}
-            onTempoUp={() => adjustTempo(5)}
+            tempoPanel={tempoPanel}
             onGoToMeasure={gotoSelectedMeasure}
             onJumpToMeasure={jumpToMeasure}
             onStartLoop={setLoopRange}
@@ -736,7 +900,9 @@ export default function Home() {
           <header className="rounded-3xl border border-zinc-700 bg-[#20242b] p-5">
             <p className="text-xs tracking-[0.14em] text-zinc-300">MOBILE REMOTE • WEBSITE ONLY</p>
             <h1 className="mt-1 text-2xl font-semibold">Rehearsal Remote</h1>
-            <p className="mt-2 text-zinc-300">{snapshot.tempoPercent}% tempo</p>
+            <p className="mt-2 text-zinc-300">
+              {snapshot.effectiveBpm == null ? "Set a BPM" : `${Math.round(snapshot.effectiveBpm)} BPM`}
+            </p>
           </header>
           <RemoteControlPanel
             scoreLoaded={Boolean(score)}
@@ -751,15 +917,14 @@ export default function Home() {
             setLoopEndMeasure={setLoopEndMeasure}
             countInMeasures={countInMeasures}
             onSetCountInMeasures={setCountInMeasures}
-            onTogglePlay={() => playerRef.current?.togglePlayPause()}
+            onTogglePlay={togglePlay}
             onBack1={() => jumpByMeasures(-1)}
             onBack2={() => jumpByMeasures(-2)}
             onBack4={() => jumpByMeasures(-4)}
             onForward1={() => jumpByMeasures(1)}
             onForward2={() => jumpByMeasures(2)}
             onForward4={() => jumpByMeasures(4)}
-            onTempoDown={() => adjustTempo(-5)}
-            onTempoUp={() => adjustTempo(5)}
+            tempoPanel={tempoPanel}
             onGoToMeasure={gotoSelectedMeasure}
             onJumpToMeasure={jumpToMeasure}
             onStartLoop={setLoopRange}
@@ -1362,15 +1527,14 @@ export default function Home() {
               setLoopEndMeasure={setLoopEndMeasure}
               countInMeasures={countInMeasures}
               onSetCountInMeasures={setCountInMeasures}
-              onTogglePlay={() => playerRef.current?.togglePlayPause()}
+              onTogglePlay={togglePlay}
               onBack1={() => jumpByMeasures(-1)}
               onBack2={() => jumpByMeasures(-2)}
               onBack4={() => jumpByMeasures(-4)}
               onForward1={() => jumpByMeasures(1)}
               onForward2={() => jumpByMeasures(2)}
               onForward4={() => jumpByMeasures(4)}
-              onTempoDown={() => adjustTempo(-5)}
-              onTempoUp={() => adjustTempo(5)}
+              tempoPanel={tempoPanel}
               onGoToMeasure={gotoSelectedMeasure}
               onJumpToMeasure={jumpToMeasure}
               onStartLoop={setLoopRange}
@@ -1661,14 +1825,13 @@ function RemoteControlPanel(props: {
   countInMeasures: 0 | 1 | 2;
   onSetCountInMeasures: (value: 0 | 1 | 2) => void;
   onTogglePlay: () => void;
+  tempoPanel: Omit<ComponentProps<typeof TempoSettingsPanel>, "scoreLoaded">;
   onBack1: () => void;
   onBack2: () => void;
   onBack4: () => void;
   onForward1: () => void;
   onForward2: () => void;
   onForward4: () => void;
-  onTempoDown: () => void;
-  onTempoUp: () => void;
   onGoToMeasure: () => void;
   onJumpToMeasure: (measure: number) => void;
   onStartLoop: () => void;
@@ -1695,7 +1858,9 @@ function RemoteControlPanel(props: {
               m. {props.snapshot.currentMeasure}
             </p>
           </div>
-          <p className="text-xl font-semibold text-cyan-200">{props.snapshot.tempoPercent}%</p>
+          <p className="text-xl font-semibold text-cyan-200">
+            {props.snapshot.effectiveBpm == null ? "Set BPM" : `${Math.round(props.snapshot.effectiveBpm)} BPM`}
+          </p>
         </div>
         <p className="text-sm text-cyan-100">
           {props.snapshot.isCountingIn
@@ -1859,25 +2024,10 @@ function RemoteControlPanel(props: {
         ) : null}
       </div>
 
-      {/* 4. TEMPO / COUNT-IN */}
+      {/* 4. TEMPO SETTINGS / COUNT-IN */}
+      <TempoSettingsPanel scoreLoaded={props.scoreLoaded} {...props.tempoPanel} />
       <div className="rounded-xl border border-zinc-700 bg-zinc-900/40 p-3">
-        <p className="mb-2 text-sm font-semibold tracking-[0.08em] text-zinc-300">TEMPO</p>
-        <div className="grid grid-cols-2 gap-3">
-          <ControlButton
-            label="TEMPO -"
-            onClick={props.onTempoDown}
-            disabled={!props.scoreLoaded}
-            large={props.largeButtons}
-          />
-          <ControlButton
-            label="TEMPO +"
-            onClick={props.onTempoUp}
-            disabled={!props.scoreLoaded}
-            large={props.largeButtons}
-          />
-        </div>
-
-        <p className="mb-2 mt-3 text-sm font-semibold tracking-[0.08em] text-zinc-300">COUNT-IN</p>
+        <p className="mb-2 text-sm font-semibold tracking-[0.08em] text-zinc-300">COUNT-IN</p>
         <div className="grid grid-cols-3 gap-2">
           {[0, 1, 2].map((count) => (
             <button

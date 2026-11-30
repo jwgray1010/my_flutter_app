@@ -132,6 +132,12 @@ export interface ManualScoreCorrections {
   measureNumberAnchor: MeasureNumberAnchorCorrection | null;
   boundaryFlags: MeasureBoundaryFlag[];
   measurePartEdits: MeasurePartEditCorrection[];
+  /** Director playback choice. The printed tempo map stays on the score. */
+  tempoPreference?: {
+    tempoMode: "follow-score" | "fixed";
+    fixedBpm: number | null;
+    rehearsalSpeedPercent: number;
+  };
 }
 
 export interface SavedScoreSummary {

@@ -1,5 +1,13 @@
 import * as Tone from "tone";
 import type { CanonicalPartId, ParsedScore } from "@/lib/score-types";
+import {
+  beatsAfterSeconds,
+  playbackBpm,
+  preserveScheduleIndex,
+  secondsBetween,
+  type TempoClock,
+  type TempoMode,
+} from "@/lib/tempo-settings";
 
 export interface PlaybackSnapshot {
   isPlaying: boolean;
@@ -7,6 +15,8 @@ export interface PlaybackSnapshot {
   currentBeat: number;
   currentMeasure: number;
   tempoPercent: number;
+  effectiveBpm: number | null;
+  tempoMode: TempoMode;
   countInMeasures: 0 | 1 | 2;
   loopStartMeasure: number | null;
   loopEndMeasure: number | null;
@@ -69,6 +79,12 @@ export class ScorePlayer {
   private playStartBeat = 0;
   private playStartTimeSec = 0;
   private tempoPercent = 100;
+  private clock: TempoClock = {
+    mode: "follow-score",
+    fixedBpm: null,
+    rehearsalSpeedPercent: 100,
+    regions: [],
+  };
   private countInMeasures: 0 | 1 | 2 = 1;
   private nextEventIndex = 0;
   private loopStartMeasure: number | null = null;
@@ -114,25 +130,40 @@ export class ScorePlayer {
       currentBeat: this.currentBeat,
       currentMeasure: this.measureAtBeat(this.currentBeat),
       tempoPercent: this.tempoPercent,
+      effectiveBpm: playbackBpm(this.clock, this.currentBeat),
+      tempoMode: this.clock.mode,
       countInMeasures: this.countInMeasures,
       loopStartMeasure: this.loopStartMeasure,
       loopEndMeasure: this.loopEndMeasure,
     };
   }
 
-  setTempoPercent(value: number) {
-    const clamped = Math.max(50, Math.min(120, Math.round(value)));
-    if (this.tempoPercent === clamped) {
+  setTempoClock(clock: TempoClock) {
+    const beat = this.isPlaying && !this.isCountingIn ? this.nowBeat() : this.currentBeat;
+    this.clock = clock;
+    this.tempoPercent = clock.rehearsalSpeedPercent;
+    if (this.isPlaying && !this.isCountingIn) {
+      this.playStartBeat = beat;
+      this.playStartTimeSec = Tone.now();
+      this.currentBeat = beat;
+      this.nextEventIndex = preserveScheduleIndex(this.nextEventIndex);
+    }
+    if (this.isPlaying && playbackBpm(clock, beat) == null) {
+      this.pause();
       return;
     }
-    if (this.isPlaying) {
-      const nowBeat = this.nowBeat();
-      this.playStartBeat = nowBeat;
-      this.playStartTimeSec = Tone.now();
-      this.currentBeat = nowBeat;
-    }
-    this.tempoPercent = clamped;
     this.emitSnapshot();
+  }
+
+  setTempoPercent(value: number) {
+    this.setTempoClock({
+      ...this.clock,
+      rehearsalSpeedPercent: value,
+    });
+  }
+
+  tempoReady() {
+    return playbackBpm(this.clock, this.currentBeat) != null;
   }
 
   adjustTempoPercent(delta: number) {
@@ -202,6 +233,9 @@ export class ScorePlayer {
 
   async play() {
     if (this.isPlaying) {
+      return;
+    }
+    if (!this.tempoReady()) {
       return;
     }
     await this.initialize();
@@ -274,12 +308,11 @@ export class ScorePlayer {
       return this.currentBeat;
     }
     const elapsedSec = Tone.now() - this.playStartTimeSec;
-    return this.playStartBeat + elapsedSec / this.secondsPerBeat();
+    return beatsAfterSeconds(this.playStartBeat, elapsedSec, this.clock) ?? this.playStartBeat;
   }
 
-  private secondsPerBeat() {
-    const effectiveBpm = this.score.suggestedTempoBpm * (this.tempoPercent / 100);
-    return 60 / Math.max(1, effectiveBpm);
+  private secondsAcross(fromBeat: number, toBeat: number) {
+    return secondsBetween(fromBeat, toBeat, this.clock) ?? 0;
   }
 
   private startTicker() {
@@ -311,8 +344,7 @@ export class ScorePlayer {
     }
 
     const lookaheadSec = 0.2;
-    const lookaheadBeats = lookaheadSec / this.secondsPerBeat();
-    const beatWindowEnd = currentBeat + lookaheadBeats;
+    const beatWindowEnd = beatsAfterSeconds(currentBeat, lookaheadSec, this.clock) ?? currentBeat;
     const now = Tone.now();
 
     while (
@@ -324,9 +356,8 @@ export class ScorePlayer {
       if (!this.enabledParts.has(note.partCanonical)) {
         continue;
       }
-      const offsetBeats = note.startBeat - currentBeat;
-      const when = now + Math.max(0, offsetBeats * this.secondsPerBeat());
-      const durSec = Math.max(0.04, note.durationBeats * this.secondsPerBeat());
+      const when = now + Math.max(0, this.secondsAcross(currentBeat, note.startBeat));
+      const durSec = Math.max(0.04, this.secondsAcross(note.startBeat, note.startBeat + note.durationBeats));
       this.synthFor(note.partCanonical).triggerAttackRelease(
         Tone.Frequency(note.midi, "midi").toFrequency(),
         durSec,
@@ -440,7 +471,9 @@ export class ScorePlayer {
       this.playCountInClick(isDownbeat);
       this.remainingCountInBeats -= 1;
       this.emitSnapshot();
-      this.runNextCountInBeat(this.countInClickIntervalBeats * this.secondsPerBeat() * 1000);
+      const countBpm = playbackBpm(this.clock, this.currentBeat);
+      const countSeconds = countBpm ? (this.countInClickIntervalBeats * 60) / countBpm : 0.5;
+      this.runNextCountInBeat(countSeconds * 1000);
     }, Math.max(0, delayMs));
   }
 
