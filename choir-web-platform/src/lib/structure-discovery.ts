@@ -6,6 +6,7 @@ import type {
   DivisiRegion,
   KeyTraceEntry,
   NavigationEvent,
+  PrintedStaffLabel,
   ScoreSystem,
   StaffGroup,
   StructuredWarning,
@@ -60,6 +61,7 @@ export interface VoiceDurationFact {
 export interface StructuralFacts {
   credits: string[];
   partNames: { id: string; name: string }[];
+  printedLabels: PrintedStaffLabel[];
   directions: DirectionFact[];
   staffKeys: StaffKeyFact[];
   prints: PrintFact[];
