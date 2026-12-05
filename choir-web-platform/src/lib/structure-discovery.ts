@@ -1,4 +1,4 @@
-import type { KeyRegion, MeasureInfo, ParsedScore, RecognizedPart } from "@/lib/score-types";
+import type { KeyRegion, MeasureInfo, NoteEvent, ParsedScore, RecognizedPart } from "@/lib/score-types";
 import type { RouteMeasure } from "@/lib/playback-model";
 import type {
   ChoirVoicingId,
@@ -103,16 +103,13 @@ export function discoverEnsembleText(facts: StructuralFacts): {
   aCappella: boolean;
   mentionsPiano: boolean;
 } {
-  const texts = [
-    ...facts.credits,
-    ...facts.partNames.map((part) => part.name),
-    ...facts.directions.map((direction) => direction.text),
-  ];
+  const headlines = [...facts.credits, ...facts.partNames.map((part) => part.name)];
+  const directionTexts = facts.directions.map((direction) => direction.text);
   let voicing: ChoirVoicingId | null = null;
   let phrase: string | null = null;
   let aCappella = false;
   let mentionsPiano = false;
-  for (const text of texts) {
+  const consider = (text: string, allowUnison: boolean) => {
     if (/\ba\s*cappella\b/i.test(text)) {
       aCappella = true;
     }
@@ -120,15 +117,24 @@ export function discoverEnsembleText(facts: StructuralFacts): {
       mentionsPiano = true;
     }
     if (voicing) {
-      continue;
+      return;
     }
     for (const candidate of ENSEMBLE_PATTERNS) {
+      if (candidate.voicing === "UNISON" && !allowUnison) {
+        continue;
+      }
       if (candidate.pattern.test(text)) {
         voicing = candidate.voicing;
         phrase = text.trim();
         break;
       }
     }
+  };
+  for (const text of headlines) {
+    consider(text, true);
+  }
+  for (const text of directionTexts) {
+    consider(text, false);
   }
   return { voicing, phrase, aCappella, mentionsPiano };
 }
@@ -408,25 +414,244 @@ export function rhythmWarnings(facts: StructuralFacts, measures: MeasureInfo[]):
   return warnings;
 }
 
-export function divisiRegions(facts: StructuralFacts, parts: RecognizedPart[], measures: MeasureInfo[]): DivisiRegion[] {
-  const last = measures[measures.length - 1]?.displayNumber ?? 1;
+export function isDivisiDirection(text: string): boolean {
+  return /\bdivisi\b|\bdiv\b\.?|\ba\s*2\b/i.test(text);
+}
+
+export function isUnisonDirection(text: string): boolean {
+  return /\bunison\b|\bunis\b\.?/i.test(text);
+}
+
+export function divisiRegions(
+  facts: StructuralFacts,
+  parts: RecognizedPart[],
+  notes: NoteEvent[],
+  _measures: MeasureInfo[]
+): { regions: DivisiRegion[]; warnings: StructuredWarning[] } {
   const regions: DivisiRegion[] = [];
-  for (const direction of facts.directions) {
-    if (!/\bdiv\.?\b|divisi/i.test(direction.text)) {
+  const warnings: StructuredWarning[] = [];
+  const directions = facts.printedLabels.filter(
+    (label) => label.source === "direction" && label.measureNumber != null
+  );
+
+  for (const part of parts) {
+    if (part.canonicalPart === "PIANO" || part.isSolo || part.extraKind) {
       continue;
     }
-    const part = parts.find((candidate) => !candidate.isSolo && candidate.canonicalPart !== "PIANO");
-    if (!part) {
+    const partNotes = notes.filter((note) => note.partId === part.id);
+    const byVoice = new Map<number, NoteEvent[]>();
+    for (const note of partNotes) {
+      const voice = note.xmlVoice ?? 1;
+      const list = byVoice.get(voice) ?? [];
+      list.push(note);
+      byVoice.set(voice, list);
+    }
+    const words = directions.filter((label) => label.partId === part.sourcePartId);
+    const divisiWords = words.filter((label) => isDivisiDirection(label.text));
+    const unisonWords = words.filter((label) => isUnisonDirection(label.text));
+
+    if (byVoice.size < 2) {
+      if (!divisiWords.length) {
+        continue;
+      }
+      const siblings = parts.filter(
+        (candidate) =>
+          candidate.sourcePartId === part.sourcePartId &&
+          candidate.canonicalPart !== "PIANO" &&
+          !candidate.isSolo &&
+          !candidate.extraKind
+      );
+      if (siblings.length > 1) {
+        continue;
+      }
+      const start = divisiWords[0].measureNumber ?? 1;
+      regions.push({
+        partId: part.id,
+        parentCanonical: part.canonicalPart,
+        startMeasure: start,
+        endMeasure: null,
+        endAmbiguous: true,
+        label: divisiWords[0].text.trim(),
+        childVoices: [],
+      });
+      warnings.push(divisiEndWarning(start));
       continue;
     }
-    regions.push({
-      partId: part.id,
-      startMeasure: direction.measureNumber,
-      endMeasure: last,
-      label: direction.text.trim(),
-    });
+
+    const parentVoice = widestVoice(byVoice);
+    const parentEnd = lastMeasure(byVoice.get(parentVoice) ?? []);
+    for (const [voice, voiceNotes] of byVoice) {
+      if (voice === parentVoice) {
+        continue;
+      }
+      const start = firstMeasureOf(voiceNotes);
+      const childEnd = lastMeasure(voiceNotes);
+      const unisonAt = unisonWords
+        .map((label) => label.measureNumber ?? 0)
+        .filter((measure) => measure > start)
+        .sort((left, right) => left - right)[0];
+      let endMeasure: number | null = childEnd;
+      let endAmbiguous = false;
+      if (unisonAt != null) {
+        endMeasure = Math.min(childEnd, unisonAt - 1);
+        if (endMeasure < start) {
+          endMeasure = childEnd;
+        }
+      } else if (childEnd >= parentEnd) {
+        endMeasure = null;
+        endAmbiguous = true;
+        warnings.push(divisiEndWarning(start));
+      }
+      regions.push({
+        partId: part.id,
+        parentCanonical: part.canonicalPart,
+        startMeasure: start,
+        endMeasure,
+        endAmbiguous,
+        label: divisiWords[0]?.text.trim() || "divisi",
+        childVoices: [
+          {
+            staff: staffOf(voiceNotes),
+            voice,
+            partId: part.id,
+          },
+        ],
+      });
+    }
   }
-  return regions;
+  return { regions, warnings };
+}
+
+/**
+ * A printed unison mark shares one attack between the logical parts of that
+ * staff. Identical pitches without the mark are left alone. Notes are not
+ * added or removed.
+ */
+export function markConfirmedUnison(score: ParsedScore, labels: PrintedStaffLabel[]): StructuredWarning[] {
+  const warnings: StructuredWarning[] = [];
+  const marks = labels.filter(
+    (label) => label.source === "direction" && label.measureNumber != null && isUnisonDirection(label.text)
+  );
+  for (const mark of marks) {
+    const startMeasure = mark.measureNumber ?? 1;
+    const group = score.parts.filter(
+      (part) => part.sourcePartId === mark.partId && part.canonicalPart !== "PIANO" && !part.isSolo && !part.extraKind
+    );
+    if (group.length < 2) {
+      warnings.push({
+        code: "UNISON_UNCERTAIN",
+        message: `m.${startMeasure} — unison does not name two logical parts.`,
+        measure: startMeasure,
+        page: null,
+        system: null,
+      });
+      continue;
+    }
+    const stop = labels.find(
+      (label) =>
+        label.partId === mark.partId &&
+        label.source === "direction" &&
+        label.measureNumber != null &&
+        label.measureNumber > startMeasure &&
+        isDivisiDirection(label.text)
+    );
+    const stopMeasure = stop?.measureNumber ?? null;
+    const notes = score.notes.filter(
+      (note) =>
+        group.some((part) => part.id === note.partId) &&
+        note.measureNumber >= startMeasure &&
+        (stopMeasure == null || note.measureNumber < stopMeasure)
+    );
+    const beats = [...new Set(notes.map((note) => note.startBeat))].sort((left, right) => left - right);
+    const groupId = `unison:${mark.partId}:m${startMeasure}`;
+    let stamped = false;
+    for (const beat of beats) {
+      const atBeat = group.map((part) =>
+        notes.filter((note) => note.partId === part.id && Math.abs(note.startBeat - beat) < 0.001)
+      );
+      if (!samePitchMultiset(atBeat)) {
+        break;
+      }
+      for (const list of atBeat) {
+        for (const note of list) {
+          note.unisonGroupId = groupId;
+        }
+      }
+      stamped = true;
+    }
+    if (!stamped) {
+      warnings.push({
+        code: "UNISON_UNCERTAIN",
+        message: `m.${startMeasure} — unison has no shared line for both parts.`,
+        measure: startMeasure,
+        page: null,
+        system: null,
+      });
+    }
+  }
+  return warnings;
+}
+
+function divisiEndWarning(measure: number): StructuredWarning {
+  return {
+    code: "DIVISI_END",
+    message: `m.${measure} — divisi end is not in the score.`,
+    measure,
+    page: null,
+    system: null,
+  };
+}
+
+function widestVoice(byVoice: Map<number, NoteEvent[]>): number {
+  let chosen = [...byVoice.keys()][0] ?? 1;
+  let span = -1;
+  for (const [voice, notes] of byVoice) {
+    const width = lastMeasure(notes) - firstMeasureOf(notes);
+    if (width > span || (width === span && voice < chosen)) {
+      chosen = voice;
+      span = width;
+    }
+  }
+  return chosen;
+}
+
+function firstMeasureOf(notes: NoteEvent[]): number {
+  return notes.reduce((min, note) => Math.min(min, note.measureNumber), Number.POSITIVE_INFINITY);
+}
+
+function lastMeasure(notes: NoteEvent[]): number {
+  return notes.reduce((max, note) => Math.max(max, note.measureNumber), 0);
+}
+
+function staffOf(notes: NoteEvent[]): number {
+  const counts = new Map<number, number>();
+  for (const note of notes) {
+    const staff = note.physicalStaff ?? 1;
+    counts.set(staff, (counts.get(staff) ?? 0) + 1);
+  }
+  let staff = 1;
+  let count = -1;
+  for (const [candidate, total] of counts) {
+    if (total > count) {
+      staff = candidate;
+      count = total;
+    }
+  }
+  return staff;
+}
+
+function samePitchMultiset(groups: NoteEvent[][]): boolean {
+  if (groups.some((group) => !group.length)) {
+    return false;
+  }
+  const first = groups[0].map((note) => note.midi).sort((left, right) => left - right);
+  return groups.every((group) => {
+    if (group.length !== first.length) {
+      return false;
+    }
+    const midis = group.map((note) => note.midi).sort((left, right) => left - right);
+    return midis.every((midi, index) => midi === first[index]);
+  });
 }
 
 export function endSoloMeasure(facts: StructuralFacts): number | null {

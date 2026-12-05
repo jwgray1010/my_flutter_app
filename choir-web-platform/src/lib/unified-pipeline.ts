@@ -26,6 +26,7 @@ import {
   discoverEnsembleText,
   divisiRegions,
   endSoloMeasure,
+  markConfirmedUnison,
   ensembleLabel,
   firstChoirSystem,
   genericPartPair,
@@ -228,6 +229,17 @@ function interpretUnlocked(input: InterpretInput): ParsedScore {
     timeSignature: measure.timeSignature,
     pickup: measure.internalIndex === 0 && measure.beatsInMeasure + 0.05 < nominalBeats(measure.timeSignature),
   }));
+  warnings.push(...markConfirmedUnison(score, notation.facts.printedLabels));
+  if (choirParts(score).length === 1 && state.value !== "Unison") {
+    warnings.push({
+      code: "UNISON_UNCERTAIN",
+      message: "A single line is not confirmed unison.",
+      measure: null,
+      page: null,
+      system: null,
+    });
+  }
+
   const logical = logicalParts(score);
   const accompaniment = accompanimentOf(score, setup.accompaniment);
   const modelShell = {
@@ -237,6 +249,8 @@ function interpretUnlocked(input: InterpretInput): ParsedScore {
     navigationEvents: navigation,
     writtenMeasures,
   };
+  const divisi = divisiRegions(notation.facts, score.parts, score.notes, score.measures);
+  warnings.push(...divisi.warnings);
   const playback = buildPlaybackModel(score, modelShell, notation.repeats);
   for (const warning of playback.warnings) {
     warnings.push({
@@ -285,7 +299,7 @@ function interpretUnlocked(input: InterpretInput): ParsedScore {
         directorVoicing: null,
       },
     ],
-    divisiRegions: divisiRegions(notation.facts, score.parts, score.measures),
+    divisiRegions: divisi.regions,
     keySignatureRegions: keys.regions,
     timeSignatureRegions: buildTimeRegions(score.measures),
     clefRegions: buildClefRegions(notation.facts, score.measures),

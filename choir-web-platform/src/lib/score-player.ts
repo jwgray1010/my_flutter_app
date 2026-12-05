@@ -1,4 +1,5 @@
 import * as Tone from "tone";
+import { unisonAttackKey } from "@/lib/playback-model";
 import type { PlaybackVisit } from "@/lib/score-model";
 import type { CanonicalPartId, ParsedScore } from "@/lib/score-types";
 
@@ -460,10 +461,10 @@ export class ScorePlayer {
     } else if (!this.enabledParts.has(note.partCanonical)) {
       return false;
     }
-    if (!note.unisonGroupId) {
+    const key = unisonAttackKey(note);
+    if (!key) {
       return true;
     }
-    const key = `${note.unisonGroupId}|${note.scheduleBeat}|${note.midi}`;
     if (this.soundedUnison.has(key)) {
       return false;
     }

@@ -81,7 +81,7 @@ export function inferChoirVoicing(parts: RecognizedPart[]): string {
   if (!choir.length) {
     label = parts.some((part) => part.canonicalPart === "PIANO") ? "Piano" : "Unknown";
   } else if (choir.length === 1) {
-    label = "Unison";
+    label = "Unknown";
   } else if (choir.some((part) => part.canonicalPart === "UNKNOWN")) {
     label = "Unknown";
   } else {

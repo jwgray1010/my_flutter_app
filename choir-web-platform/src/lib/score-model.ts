@@ -257,11 +257,22 @@ export interface LayoutRegion {
   directorVoicing: string | null;
 }
 
-export interface DivisiRegion {
+export interface DivisiVoiceMapping {
+  staff: number;
+  voice: number;
   partId: string;
+}
+
+export interface DivisiRegion {
+  /** Parent section. A split does not become a new ensemble part. */
+  partId: string;
+  parentCanonical: CanonicalPartId;
   startMeasure: number;
-  endMeasure: number;
+  /** Null when the return to one voice is not in the score. */
+  endMeasure: number | null;
+  endAmbiguous: boolean;
   label: string;
+  childVoices: DivisiVoiceMapping[];
 }
 
 export interface TimeSignatureRegion {

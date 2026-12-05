@@ -127,6 +127,10 @@ function buildExpected(spec: FixtureSpec): ExpectedScore {
     keyRegions,
     performanceRoute: spec.routeOverride ?? routeFromSpec(spec),
     entrances,
+    divisi: spec.divisi,
+    unison: spec.unison,
+    warningCodes: spec.warningCodes,
+    partRoles: spec.partRoles,
     events,
   };
 }
@@ -180,7 +184,7 @@ function logicalStreamIds(spec: FixtureSpec, part: PartSpec): string[] {
     return [part.id];
   }
   const streams = part.voices;
-  if (streams.length <= 1) {
+  if (streams.length <= 1 || collapsedDivisiParent(part)) {
     return [part.id];
   }
   const multiStaff = (part.staves ?? 1) > 1;
@@ -188,7 +192,7 @@ function logicalStreamIds(spec: FixtureSpec, part: PartSpec): string[] {
 }
 
 function streamId(spec: FixtureSpec, part: PartSpec, voice: VoiceSpec, multiStaff: boolean): string {
-  if (part.voices.length <= 1) {
+  if (part.voices.length <= 1 || collapsedDivisiParent(part)) {
     return part.id;
   }
   if (multiStaff && voiceContinuesAcrossStaves(spec, part, voice.voice)) {
@@ -198,6 +202,77 @@ function streamId(spec: FixtureSpec, part: PartSpec, voice: VoiceSpec, multiStaf
     return `${part.id}:s${voice.staff ?? 1}:v${voice.voice}`;
   }
   return `${part.id}:v${voice.voice}`;
+}
+
+function collapsedDivisiParent(part: PartSpec): boolean {
+  if ((part.staves ?? 1) > 1 || part.voices.length < 2) {
+    return false;
+  }
+  if (isPairedStaffName(part.name) || !isSingleSectionName(part.name)) {
+    return false;
+  }
+  const spans = new Map<number, { start: number; end: number }>();
+  for (const voice of part.voices) {
+    const measures = voice.notes.filter((note) => !note.cue).map((note) => note.measure);
+    if (!measures.length) {
+      continue;
+    }
+    const start = Math.min(...measures);
+    const end = Math.max(...measures);
+    const current = spans.get(voice.voice);
+    spans.set(
+      voice.voice,
+      current
+        ? { start: Math.min(current.start, start), end: Math.max(current.end, end) }
+        : { start, end }
+    );
+  }
+  const children = new Set<number>();
+  for (const [voice, span] of spans) {
+    for (const [other, otherSpan] of spans) {
+      if (other === voice) {
+        continue;
+      }
+      const inside = otherSpan.start <= span.start && otherSpan.end >= span.end;
+      const equal = otherSpan.start === span.start && otherSpan.end === span.end;
+      if (inside && !equal) {
+        children.add(voice);
+      }
+    }
+  }
+  if ((part.directionWords ?? []).some((label) => /\bdivisi\b|\bdiv\b\.?|\ba\s*2\b/i.test(label.text))) {
+    let parent = [...spans.keys()][0] ?? 1;
+    let width = -1;
+    for (const [voice, span] of spans) {
+      const size = span.end - span.start;
+      if (size > width || (size === width && voice < parent)) {
+        parent = voice;
+        width = size;
+      }
+    }
+    for (const voice of spans.keys()) {
+      if (voice !== parent) {
+        children.add(voice);
+      }
+    }
+  }
+  if (!children.size) {
+    return false;
+  }
+  const ensemble = [...spans.keys()].filter((voice) => !children.has(voice));
+  return ensemble.length <= 1;
+}
+
+function isPairedStaffName(name: string): boolean {
+  const normalized = name.toLowerCase().replace(/[.\s]+/g, " ").trim();
+  return /soprano.*alto|s\s*\/\s*a\b|^s a$|^sa$|tenor.*bass|t\s*\/\s*b\b|^t b$|^tb$/.test(normalized);
+}
+
+function isSingleSectionName(name: string): boolean {
+  if (isPairedStaffName(name)) {
+    return false;
+  }
+  return /\b(soprano|alto|tenor|bass)\b/i.test(name);
 }
 
 function voiceContinuesAcrossStaves(spec: FixtureSpec, part: PartSpec, voiceNumber: number): boolean {

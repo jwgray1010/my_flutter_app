@@ -1,13 +1,14 @@
 import type { RepeatMeasure } from "@/lib/repeats";
 import type { ExtraPartKind, PrintedStaffLabel } from "@/lib/score-model";
-import type {
-  ClefFact,
-  DirectionFact,
-  PrintFact,
-  StaffKeyFact,
-  StructuralFacts,
-  TempoFact,
-  VoiceDurationFact,
+import {
+  isDivisiDirection,
+  type ClefFact,
+  type DirectionFact,
+  type PrintFact,
+  type StaffKeyFact,
+  type StructuralFacts,
+  type TempoFact,
+  type VoiceDurationFact,
 } from "@/lib/structure-discovery";
 import type {
   CanonicalPartId,
@@ -131,6 +132,7 @@ export function readMusicXmlNotation(xmlText: string, sourceType: "musicxml" | "
       detected: identity.detected,
       pairedTexts: identity.pairedTexts,
       breakMeasures: layoutBreakMeasures(partTimeline.prints),
+      directions: partTimeline.directions,
       parts,
       notes,
     });
@@ -548,6 +550,7 @@ function appendPartNotes(
     detected: PartDetection;
     pairedTexts: string[];
     breakMeasures: number[];
+    directions: { text: string }[];
     parts: RecognizedPart[];
     notes: NoteEvent[];
   }
@@ -599,9 +602,10 @@ function appendPartNotes(
       .sort((a, b) => a.staff - b.staff || a.voice - b.voice),
     splitByStaff ? input.breakMeasures : []
   );
-  const substantive = streams.filter((stream) => stream.notes.length >= 6 && stream.measureCount >= 3);
+  const childVoices = divisiChildVoices(streams, input.sourceName, input.directions);
+  const ensemble = streams.filter((stream) => !childVoices.has(stream.voice));
   const parentRole = input.detected;
-  if (substantive.length < 2) {
+  if (ensemble.length < 2) {
     const detected = parentRole;
     const part = makePart({
       id: input.sourcePartId,
@@ -620,7 +624,7 @@ function appendPartNotes(
     }
     return;
   }
-  const selected = substantive;
+  const selected = ensemble;
   const namedRoles = !splitByStaff
     ? detectPairedVoiceNames(input.sourceName, selected.length) ??
       (isAssignedRole(input.detected) ? null : firstPairedNames(input.pairedTexts, selected.length))
@@ -655,22 +659,115 @@ function appendPartNotes(
     }
   });
 
-  if (substantive.length >= 2) {
-    const stray = streams.filter((stream) => !selected.includes(stream));
-    for (const stream of stray) {
-      const host =
-        selected.find((candidate) => candidate.staff === stream.staff) ?? selected[0];
-      const hostPart = input.parts.find(
-        (part) => part.id === streamPartId(input.sourcePartId, host, splitByStaff)
-      );
-      if (!hostPart) {
+  for (const stream of streams) {
+    if (!childVoices.has(stream.voice)) {
+      continue;
+    }
+    const host = containingStream(selected, stream) ?? selected[0];
+    const hostPart = input.parts.find(
+      (part) => part.id === streamPartId(input.sourcePartId, host, splitByStaff)
+    );
+    if (!hostPart) {
+      continue;
+    }
+    for (const note of stream.notes) {
+      input.notes.push(toNoteEvent(note, hostPart));
+    }
+  }
+}
+
+function divisiChildVoices(streams: NoteStream[], sourceName: string, directions: { text: string }[]): Set<number> {
+  if (detectPairedVoiceNames(sourceName, 2) || !isSingleSectionName(sourceName)) {
+    return new Set();
+  }
+  const spans = new Map<number, { start: number; end: number }>();
+  for (const stream of streams) {
+    const span = streamSpan(stream);
+    if (!span) {
+      continue;
+    }
+    const current = spans.get(stream.voice);
+    if (!current) {
+      spans.set(stream.voice, span);
+      continue;
+    }
+    spans.set(stream.voice, {
+      start: Math.min(current.start, span.start),
+      end: Math.max(current.end, span.end),
+    });
+  }
+  const children = new Set<number>();
+  for (const [voice, span] of spans) {
+    for (const [other, otherSpan] of spans) {
+      if (other === voice) {
         continue;
       }
-      for (const note of stream.notes) {
-        input.notes.push(toNoteEvent(note, hostPart));
+      const inside = otherSpan.start <= span.start && otherSpan.end >= span.end;
+      const equal = otherSpan.start === span.start && otherSpan.end === span.end;
+      if (inside && !equal) {
+        children.add(voice);
       }
     }
   }
+  if (directions.some((direction) => isDivisiDirection(direction.text))) {
+    const parent = widestSpan(spans);
+    for (const voice of spans.keys()) {
+      if (voice !== parent) {
+        children.add(voice);
+      }
+    }
+  }
+  return children;
+}
+
+function isSingleSectionName(sourceName: string): boolean {
+  const detected = detectCanonicalPart(sourceName);
+  return (
+    detected.confident &&
+    (detected.canonicalPart === "SOPRANO" ||
+      detected.canonicalPart === "ALTO" ||
+      detected.canonicalPart === "TENOR" ||
+      detected.canonicalPart === "BASS")
+  );
+}
+
+function streamSpan(stream: NoteStream): { start: number; end: number } | null {
+  if (!stream.notes.length) {
+    return null;
+  }
+  let start = Number.POSITIVE_INFINITY;
+  let end = 0;
+  for (const note of stream.notes) {
+    start = Math.min(start, note.measureNumber);
+    end = Math.max(end, note.measureNumber);
+  }
+  return { start, end };
+}
+
+function widestSpan(spans: Map<number, { start: number; end: number }>): number {
+  let chosen = [...spans.keys()][0] ?? 1;
+  let width = -1;
+  for (const [voice, span] of spans) {
+    const size = span.end - span.start;
+    if (size > width || (size === width && voice < chosen)) {
+      chosen = voice;
+      width = size;
+    }
+  }
+  return chosen;
+}
+
+function containingStream(hosts: NoteStream[], child: NoteStream): NoteStream | null {
+  const span = streamSpan(child);
+  if (!span) {
+    return hosts[0] ?? null;
+  }
+  return (
+    hosts.find((host) => {
+      const hostSpan = streamSpan(host);
+      return hostSpan != null && hostSpan.start <= span.start && hostSpan.end >= span.end;
+    }) ?? null
+  );
 }
 
 function streamPartId(sourcePartId: string, stream: NoteStream, splitByStaff: boolean): string {
