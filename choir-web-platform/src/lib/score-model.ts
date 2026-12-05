@@ -1,4 +1,4 @@
-import type { CanonicalPartId, KeyRegion } from "@/lib/score-types";
+import type { CanonicalPartId, KeyRegion, StaffAssignmentId } from "@/lib/score-types";
 
 export const PIPELINE_VERSION = "UNIFIED_SCORE_PIPELINE_V1";
 
@@ -338,11 +338,13 @@ export interface NormalizedNoteEvent {
 
 export interface DirectorCorrection {
   id: string;
-  scope: "SYSTEM" | "LAYOUT_REGION" | "REST_OF_SCORE";
+  scope: "SYSTEM" | "LAYOUT_REGION" | "REST_OF_SCORE" | "MATCHING_SYSTEMS";
   targetId: string | null;
   voicing: string | null;
   partId: string | null;
   canonicalPart: CanonicalPartId | null;
+  /** Musical assignment. Absent on older voicing locks. */
+  assignment?: StaffAssignmentId | null;
   createdAt: string;
 }
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { StaffAssignmentEditor } from "@/components/staff-assignment-editor";
 import { StaffColorPreference } from "@/components/staff-color-preference";
 import { ScorePlayer, type PlaybackSnapshot } from "@/lib/score-player";
 import {
@@ -32,6 +33,8 @@ import type {
   ParsedScore,
   SavedScoreRecord,
   SavedScoreSummary,
+  StaffAssignmentId,
+  StaffAssignmentScope,
 } from "@/lib/score-types";
 
 const PART_BUTTONS: CanonicalPartId[] = [
@@ -102,9 +105,6 @@ export default function Home() {
   const [staffLayout, setStaffLayout] = useState<StaffLayoutId>("AUTO");
   const [selectedChannelIds, setSelectedChannelIds] = useState<Set<string> | null>(null);
   const [correctionVoicing, setCorrectionVoicing] = useState<ChoirVoicingId>("SATB");
-  const [correctionScope, setCorrectionScope] = useState<"REST_OF_SCORE" | "SYSTEM" | "LAYOUT_REGION">(
-    "REST_OF_SCORE"
-  );
   const [savedMusic, setSavedMusic] = useState<SavedScoreSummary[]>([]);
   const [savedMusicLoading, setSavedMusicLoading] = useState(true);
   const [currentScoreId, setCurrentScoreId] = useState<string | null>(null);
@@ -565,8 +565,8 @@ export default function Home() {
       body: JSON.stringify({
         action: "lockVoicing",
         voicing: correctionVoicing,
-        scope: correctionScope,
-        targetId: correctionScope === "SYSTEM" ? "1" : correctionScope === "LAYOUT_REGION" ? "layout-1" : null,
+        scope: "REST_OF_SCORE",
+        targetId: null,
       }),
     });
     const body = (await response.json()) as { item?: SavedScoreRecord; message?: string };
@@ -576,6 +576,30 @@ export default function Home() {
     }
     hydrateFromSavedRecord(body.item, "review");
     setFeedbackMessage("Director correction saved.");
+  };
+
+  const saveStaffAssignment = async (input: {
+    staffNumber: number;
+    assignment: StaffAssignmentId;
+    scope: StaffAssignmentScope;
+    pageNumber: number;
+    systemNumber: number;
+  }) => {
+    if (!currentScoreId) {
+      return;
+    }
+    const response = await fetch(`/api/my-music/${currentScoreId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "assignStaff", ...input }),
+    });
+    const body = (await response.json()) as { item?: SavedScoreRecord; message?: string };
+    if (!response.ok || !body.item) {
+      setError(body.message ?? "Could not save the staff assignment.");
+      return;
+    }
+    hydrateFromSavedRecord(body.item, activePanel === "check-score" ? "check-score" : "review");
+    setFeedbackMessage("Staff assignment saved.");
   };
 
   const handleGotoMeasureChange = (value: string) => {
@@ -1220,6 +1244,8 @@ export default function Home() {
             {loadedScoreRecord ? (
               <>
                 <p className="mt-2 text-sm text-zinc-300">{loadedScoreRecord.title}</p>
+                {error ? <p className="mt-2 text-sm text-rose-300">{error}</p> : null}
+                {feedbackMessage ? <p className="mt-2 text-sm text-emerald-300">{feedbackMessage}</p> : null}
                 {!isCurrentPipeline(loadedScoreRecord.parsedScore) ? (
                   <p className="mt-3 rounded-xl border border-amber-700 bg-amber-950/40 p-3 text-sm text-amber-100">
                     {OLD_PIPELINE_MESSAGE}
@@ -1297,9 +1323,10 @@ export default function Home() {
 
                 {loadedScoreRecord.parsedScore.scoreModel ? (
                   <div className="mt-4 rounded-xl border border-zinc-700 bg-zinc-900/40 p-4">
-                    <p className="text-sm font-semibold text-zinc-200">Director correction</p>
-                    <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <p className="text-sm font-semibold text-zinc-200">Choir voicing for the rest of the score</p>
+                    <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
                       <select
+                        aria-label="Choir voicing correction"
                         value={correctionVoicing}
                         onChange={(event) => setCorrectionVoicing(event.target.value as ChoirVoicingId)}
                         className="rounded-lg border border-zinc-600 bg-zinc-900 px-3 py-2"
@@ -1310,17 +1337,6 @@ export default function Home() {
                           </option>
                         ))}
                       </select>
-                      <select
-                        value={correctionScope}
-                        onChange={(event) =>
-                          setCorrectionScope(event.target.value as "REST_OF_SCORE" | "SYSTEM" | "LAYOUT_REGION")
-                        }
-                        className="rounded-lg border border-zinc-600 bg-zinc-900 px-3 py-2"
-                      >
-                        <option value="REST_OF_SCORE">Rest of score</option>
-                        <option value="SYSTEM">This system</option>
-                        <option value="LAYOUT_REGION">This layout region</option>
-                      </select>
                       <ControlButton
                         label="APPLY CORRECTION"
                         onClick={() => void saveVoicingCorrection()}
@@ -1328,6 +1344,12 @@ export default function Home() {
                     </div>
                   </div>
                 ) : null}
+                <StaffAssignmentEditor
+                  score={loadedScoreRecord.parsedScore}
+                  showColors={showStaffColors}
+                  palette={staffPalette}
+                  onSave={(input) => void saveStaffAssignment(input)}
+                />
 
                 <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <ControlButton
@@ -1350,6 +1372,8 @@ export default function Home() {
             <h2 className="text-xl font-semibold">Fix Score</h2>
             {loadedScoreRecord ? (
               <div className="mt-4 space-y-5">
+                {error ? <p className="text-sm text-rose-300">{error}</p> : null}
+                {feedbackMessage ? <p className="text-sm text-emerald-300">{feedbackMessage}</p> : null}
                 <div className="rounded-xl border border-zinc-700 bg-zinc-900/40 p-4">
                   <p className="text-sm font-semibold text-zinc-200">Part-specific review</p>
                   <div className="mt-2 grid grid-cols-3 gap-2">
@@ -1427,6 +1451,12 @@ export default function Home() {
                       onClick={() => void savePartAssignments(assignmentDraft)}
                     />
                   </div>
+                  <StaffAssignmentEditor
+                    score={loadedScoreRecord.parsedScore}
+                    showColors={showStaffColors}
+                    palette={staffPalette}
+                    onSave={(input) => void saveStaffAssignment(input)}
+                  />
                 </div>
 
                 <div className="rounded-xl border border-zinc-700 bg-zinc-900/40 p-4">

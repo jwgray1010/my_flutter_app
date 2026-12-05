@@ -244,6 +244,9 @@ function expandEvents(notes: NoteEvent[], measures: MeasureInfo[], visits: Playb
       continue;
     }
     for (const note of notes) {
+      if (note.suppressed) {
+        continue;
+      }
       if (note.measureNumber !== measure.displayNumber) {
         continue;
       }
