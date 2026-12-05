@@ -1,4 +1,4 @@
-import type { ParsedScore, RecognizedPart } from "@/lib/score-types";
+import type { ParsedScore, RecognizedPart, StaffAssignmentId } from "@/lib/score-types";
 
 /** Display preference. Recognition never reads this. */
 export const SHOW_STAFF_COLORS_DEFAULT = false;
@@ -114,6 +114,37 @@ export function colorRoleForAssignment(part: {
   return "unassigned";
 }
 
+/** Color for a stored musical assignment. The assignment itself is not a color. */
+export function colorRoleForStaffAssignment(assignment: StaffAssignmentId): StaffColorRole {
+  if (assignment === "PIANO") return "piano";
+  if (assignment === "SOPRANO_ALTO") return "soprano-alto";
+  if (assignment === "TENOR_BASS") return "tenor-bass";
+  if (assignment === "SOPRANO") return "soprano";
+  if (assignment === "ALTO") return "alto";
+  if (assignment === "TENOR") return "tenor";
+  if (assignment === "BASS") return "bass";
+  if (assignment === "PART_I") return "part-1";
+  if (assignment === "PART_II") return "part-2";
+  if (assignment === "SOLO") return "solo";
+  if (assignment === "DESCANT") return "descant";
+  if (assignment === "DIVISI") return "divisi";
+  if (assignment === "CUSTOM") return "custom";
+  return "unassigned";
+}
+
+function displayRoleForPart(score: ParsedScore, part: RecognizedPart): StaffColorRole {
+  const notes = score.notes.filter((note) => note.partId === part.id);
+  const assigned = notes.map((note) => note.staffAssignment).filter((assignment) => assignment);
+  if (
+    notes.length > 0 &&
+    assigned.length === notes.length &&
+    assigned.every((assignment) => assignment === assigned[0])
+  ) {
+    return colorRoleForStaffAssignment(assigned[0] as StaffAssignmentId);
+  }
+  return colorRoleForAssignment(part);
+}
+
 /** Read-only markers. An empty list is the colors-off overlay. */
 export function staffColorMarkers(
   score: ParsedScore,
@@ -124,7 +155,7 @@ export function staffColorMarkers(
     return [];
   }
   const markers: StaffColorMarker[] = score.parts.map((part) => {
-    const role = colorRoleForAssignment(part);
+    const role = displayRoleForPart(score, part);
     return {
       partId: part.id,
       label: part.sourceName,

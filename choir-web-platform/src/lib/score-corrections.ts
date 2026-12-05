@@ -1,11 +1,13 @@
 import { refreshPlayback } from "@/lib/playback-model";
 import { populatePartRanges } from "@/lib/musicxml";
+import { applyStaffAssignments, isStaffAssignmentId, isStaffAssignmentScope } from "@/lib/staff-assignments";
 import type {
   AssignablePartId,
   CanonicalPartId,
   ManualScoreCorrections,
   MeasurePartEditCorrection,
   ParsedScore,
+  StaffAssignmentCorrection,
 } from "@/lib/score-types";
 
 export function emptyManualCorrections(): ManualScoreCorrections {
@@ -14,6 +16,7 @@ export function emptyManualCorrections(): ManualScoreCorrections {
     measureNumberAnchor: null,
     boundaryFlags: [],
     measurePartEdits: [],
+    staffAssignments: [],
   };
 }
 
@@ -35,6 +38,7 @@ export function normalizeManualCorrections(raw: unknown): ManualScoreCorrections
         : null,
     boundaryFlags: Array.isArray(candidate.boundaryFlags) ? candidate.boundaryFlags : [],
     measurePartEdits: Array.isArray(candidate.measurePartEdits) ? candidate.measurePartEdits : [],
+    staffAssignments: normalizeStaffAssignments(candidate.staffAssignments),
   };
 }
 
@@ -48,6 +52,7 @@ export function applyManualCorrections(
   for (const edit of corrections.measurePartEdits) {
     applyMeasurePartEdit(next, edit);
   }
+  applyStaffAssignments(next, corrections.staffAssignments);
   next.notes.sort((a, b) => a.startBeat - b.startBeat);
   populatePartRanges(next.parts, next.notes);
   refreshPlayback(next);
@@ -90,8 +95,68 @@ export function applyPartAssignments(
     partCanonicalMap.set(part.id, part.canonicalPart);
   }
   for (const note of score.notes) {
+    if (note.staffAssignment) {
+      continue;
+    }
     note.partCanonical = partCanonicalMap.get(note.partId) ?? note.partCanonical;
   }
+}
+
+export function upsertStaffAssignment(
+  corrections: ManualScoreCorrections,
+  correction: StaffAssignmentCorrection
+): ManualScoreCorrections {
+  return {
+    ...corrections,
+    staffAssignments: [
+      ...corrections.staffAssignments.filter(
+        (existing) =>
+          !(
+            existing.staffNumber === correction.staffNumber &&
+            existing.scope === correction.scope &&
+            existing.pageNumber === correction.pageNumber &&
+            existing.systemNumber === correction.systemNumber
+          )
+      ),
+      correction,
+    ],
+  };
+}
+
+function normalizeStaffAssignments(raw: unknown): StaffAssignmentCorrection[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const corrections: StaffAssignmentCorrection[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") {
+      continue;
+    }
+    const candidate = entry as Partial<StaffAssignmentCorrection>;
+    if (
+      typeof candidate.id !== "string" ||
+      !Number.isFinite(candidate.staffNumber) ||
+      !isStaffAssignmentId(candidate.assignment) ||
+      !isStaffAssignmentScope(candidate.scope) ||
+      !Number.isFinite(candidate.pageNumber) ||
+      !Number.isFinite(candidate.systemNumber) ||
+      typeof candidate.layoutSignature !== "string" ||
+      typeof candidate.createdAt !== "string"
+    ) {
+      continue;
+    }
+    corrections.push({
+      id: candidate.id,
+      staffNumber: candidate.staffNumber,
+      assignment: candidate.assignment,
+      scope: candidate.scope,
+      pageNumber: candidate.pageNumber,
+      systemNumber: candidate.systemNumber,
+      layoutSignature: candidate.layoutSignature,
+      createdAt: candidate.createdAt,
+    });
+  }
+  return corrections;
 }
 
 export function applyMeasureNumberAnchor(

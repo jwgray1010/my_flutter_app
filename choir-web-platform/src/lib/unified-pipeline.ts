@@ -16,6 +16,7 @@ import {
   type StructuredWarning,
   type VoicingTraceEntry,
 } from "@/lib/score-model";
+import { buildLayoutRegions } from "@/lib/staff-assignments";
 import { inferChoirVoicing } from "@/lib/voicing";
 import {
   buildClefRegions,
@@ -290,15 +291,7 @@ function interpretUnlocked(input: InterpretInput): ParsedScore {
     firstMainChoirSystem: firstChoirSystem(systems, score),
     writtenMeasures,
     partActivityRegions: activityRegions(score),
-    layoutRegions: [
-      {
-        id: "layout-1",
-        startMeasure: writtenMeasures[0]?.displayNumber ?? 1,
-        endMeasure: writtenMeasures[writtenMeasures.length - 1]?.displayNumber ?? 1,
-        staffToParts: staffMap(score),
-        directorVoicing: null,
-      },
-    ],
+    layoutRegions: buildLayoutRegions(score, systems),
     divisiRegions: divisi.regions,
     keySignatureRegions: keys.regions,
     timeSignatureRegions: buildTimeRegions(score.measures),
@@ -484,9 +477,12 @@ function closeSoloAfter(score: ParsedScore, measure: number) {
   }
 }
 
-function syncNoteCanonicals(score: ParsedScore) {
+export function syncNoteCanonicals(score: ParsedScore) {
   const canonical = new Map(score.parts.map((part) => [part.id, part.canonicalPart]));
   for (const note of score.notes) {
+    if (note.staffAssignment) {
+      continue;
+    }
     note.partCanonical = canonical.get(note.partId) ?? note.partCanonical;
   }
 }
@@ -586,20 +582,6 @@ function activityRegions(score: ParsedScore) {
     }
   }
   return regions;
-}
-
-function staffMap(score: ParsedScore) {
-  const map = new Map<string, string[]>();
-  for (const part of score.parts) {
-    if (part.canonicalPart === "PIANO") {
-      continue;
-    }
-    const id = staffIdOf(part);
-    const list = map.get(id) ?? [];
-    list.push(part.id);
-    map.set(id, list);
-  }
-  return [...map.entries()].map(([staffId, partIds]) => ({ staffId, partIds }));
 }
 
 function normalizedEvents(

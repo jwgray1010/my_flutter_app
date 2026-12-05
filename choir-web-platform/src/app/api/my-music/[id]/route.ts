@@ -11,10 +11,17 @@ import {
   applyManualCorrections,
   normalizeManualCorrections,
   upsertMeasurePartEdit,
+  upsertStaffAssignment,
 } from "@/lib/score-corrections";
 import { parseScoreSetup, type ChoirVoicingId } from "@/lib/score-model";
+import {
+  StaffAssignmentError,
+  createStaffAssignment,
+  isStaffAssignmentId,
+  isStaffAssignmentScope,
+} from "@/lib/staff-assignments";
 import { applyDirectorVoicing } from "@/lib/unified-pipeline";
-import type { AssignablePartId, MeasurePartEditEvent } from "@/lib/score-types";
+import type { AssignablePartId, MeasurePartEditEvent, StaffAssignmentId, StaffAssignmentScope } from "@/lib/score-types";
 
 export const runtime = "nodejs";
 
@@ -74,7 +81,46 @@ export async function PATCH(
         voicing: ChoirVoicingId;
         scope: "SYSTEM" | "LAYOUT_REGION" | "REST_OF_SCORE";
         targetId?: string | null;
+      }
+    | {
+        action: "assignStaff";
+        staffNumber: number;
+        assignment: StaffAssignmentId;
+        scope: StaffAssignmentScope;
+        pageNumber: number;
+        systemNumber: number;
       };
+
+  if (body.action === "assignStaff") {
+    if (!isStaffAssignmentId(body.assignment) || !isStaffAssignmentScope(body.scope)) {
+      return NextResponse.json({ message: "Choose a musical staff assignment." }, { status: 400 });
+    }
+    let correction;
+    try {
+      correction = createStaffAssignment(existing.baseParsedScore, {
+        staffNumber: Math.round(body.staffNumber),
+        assignment: body.assignment,
+        scope: body.scope,
+        pageNumber: Math.round(body.pageNumber),
+        systemNumber: Math.round(body.systemNumber),
+      });
+    } catch (error) {
+      if (error instanceof StaffAssignmentError) {
+        return NextResponse.json({ message: error.message }, { status: 400 });
+      }
+      throw error;
+    }
+    const corrections = upsertStaffAssignment(normalizeManualCorrections(existing.manualCorrections), correction);
+    const parsedScore = applyManualCorrections(existing.baseParsedScore, corrections);
+    updateSavedScoreContent(id, {
+      parsedScore: { ...parsedScore, title: existing.title },
+      directorConfirmedPartAssignments: Object.fromEntries(
+        parsedScore.parts.map((part) => [part.id, corrections.partAssignments[part.id] ?? part.canonicalPart])
+      ),
+      manualCorrections: corrections,
+    });
+    return NextResponse.json({ item: getSavedScoreById(id) });
+  }
 
   if (body.action === "lockVoicing") {
     const voicing = parseScoreSetup({ choirVoicing: body.voicing }).choirVoicing;

@@ -10,7 +10,9 @@ import {
   musicalIdentity,
   staffColorMarkers,
 } from "@/lib/staff-colors";
-import { guardLockedVoicing, interpretUnifiedScore } from "@/lib/unified-pipeline";
+import { refreshPlayback } from "@/lib/playback-model";
+import { applyStaffAssignments, createStaffAssignment } from "@/lib/staff-assignments";
+import { guardLockedVoicing, interpretUnifiedScore, syncNoteCanonicals } from "@/lib/unified-pipeline";
 import { assignChoirRegisters } from "@/lib/voicing";
 import { SYNTHETIC_FIXTURES } from "./catalog";
 import { realizeFixture } from "./realize";
@@ -22,6 +24,7 @@ export async function runArchitectureChecks() {
   legacyProcessorIsRejected();
   dalCapoStopsAtFine();
   colorsLeaveTheMusicUnchanged();
+  scopedStaffCorrectionStaysMusical();
   await pdfBecomesOrderedPages();
   console.log("Architecture checks passed.");
 }
@@ -235,6 +238,136 @@ function colorsLeaveTheMusicUnchanged() {
       throw new Error(`${id} changed parts, notes, measures, or playback events when staff colors changed.`);
     }
   }
+}
+
+function scopedStaffCorrectionStaysMusical() {
+  const score = interpretLayoutChange();
+  const regions = score.scoreModel?.layoutRegions ?? [];
+  if (regions.length !== 2 || regions[0]?.id !== "layout-1" || regions[1]?.startMeasure !== 5) {
+    throw new Error(`Expected two layout regions, received ${regions.map((region) => region.id).join(", ")}.`);
+  }
+  const correction = createStaffAssignment(score, {
+    staffNumber: 2,
+    assignment: "ALTO",
+    scope: "SYSTEM",
+    pageNumber: 1,
+    systemNumber: 1,
+  });
+  if (correction.assignment !== "ALTO" || /#[0-9a-fA-F]{3,8}/.test(JSON.stringify(correction))) {
+    throw new Error("Staff correction stored a color instead of a musical assignment.");
+  }
+  applyStaffAssignments(score, [correction]);
+  assertSounding(score, "P2", new Map([[1, "ALTO"], [2, "ALTO"], [3, "UNKNOWN"], [4, "UNKNOWN"]]));
+  assertSounding(score, "P1", new Map([[1, "UNKNOWN"], [2, "UNKNOWN"], [3, "UNKNOWN"], [4, "UNKNOWN"]]));
+  assertSounding(score, "P4", new Map([[5, "UNKNOWN"], [6, "UNKNOWN"]]));
+  const line = score.parts.find((part) => part.id === "P2");
+  if (!line) {
+    throw new Error("Missing Line 2.");
+  }
+  line.canonicalPart = "SOPRANO";
+  syncNoteCanonicals(score);
+  refreshPlayback(score);
+  assertSounding(score, "P2", new Map([[1, "ALTO"], [2, "ALTO"], [3, "SOPRANO"], [4, "SOPRANO"]]));
+
+  const hidden = staffColorMarkers(score, DEFAULT_STAFF_COLOR_PALETTE, false);
+  if (hidden.length) {
+    throw new Error("Colors were drawn while the preference was off.");
+  }
+  const sounding = soundingSnapshot(score);
+  staffColorMarkers(score, DEFAULT_STAFF_COLOR_PALETTE, true);
+  staffColorMarkers(score, DEFAULT_STAFF_COLOR_PALETTE, false);
+  if (sounding !== soundingSnapshot(score)) {
+    throw new Error("Turning staff colors off changed the corrected playback.");
+  }
+
+  const matching = interpretLayoutChange();
+  applyStaffAssignments(matching, [
+    createStaffAssignment(matching, {
+      staffNumber: 2,
+      assignment: "ALTO",
+      scope: "MATCHING_SYSTEMS",
+      pageNumber: 1,
+      systemNumber: 1,
+    }),
+  ]);
+  assertSounding(matching, "P2", new Map([[1, "ALTO"], [2, "ALTO"], [3, "ALTO"], [4, "ALTO"]]));
+  assertSounding(matching, "P4", new Map([[5, "UNKNOWN"], [6, "UNKNOWN"]]));
+}
+
+function interpretLayoutChange() {
+  return interpretUnifiedScore({
+    xml: layoutChangeXml(),
+    sourceType: "musicxml",
+    sourceUploadType: "MUSICXML",
+    pageCount: 2,
+  });
+}
+
+function assertSounding(
+  score: ParsedScore,
+  partId: string,
+  expected: Map<number, string>
+) {
+  const notes = score.notes.filter((note) => note.partId === partId);
+  for (const [measure, canonical] of expected) {
+    const note = notes.find((candidate) => candidate.measureNumber === measure);
+    if (!note || note.partCanonical !== canonical) {
+      throw new Error(`${partId} measure ${measure} sounded as ${note?.partCanonical ?? "missing"}.`);
+    }
+    const event = score.scoreModel?.playback.events.find(
+      (candidate) => candidate.partId === partId && candidate.measureNumber === measure
+    );
+    if (!event || event.partCanonical !== canonical) {
+      throw new Error(`${partId} measure ${measure} playback sounded as ${event?.partCanonical ?? "missing"}.`);
+    }
+  }
+  for (const note of notes) {
+    if (note.partCanonical === "ALTO" && !expected.has(note.measureNumber)) {
+      throw new Error(`${partId} measure ${note.measureNumber} was corrected outside the scope.`);
+    }
+  }
+}
+
+function soundingSnapshot(score: ParsedScore) {
+  return JSON.stringify(
+    score.scoreModel?.playback.events.map((event) => [event.partId, event.measureNumber, event.partCanonical])
+  );
+}
+
+function layoutChangeXml() {
+  const part = (id: string, name: string, sounding: number[]) => {
+    const measures = [];
+    for (let number = 1; number <= 6; number += 1) {
+      const print =
+        id === "P1" && number === 3
+          ? `<print new-system="yes"/>`
+          : id === "P1" && number === 5
+            ? `<print new-page="yes"/>`
+            : "";
+      const header =
+        number === 1
+          ? `<attributes><divisions>1</divisions><key><fifths>0</fifths><mode>major</mode></key><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>`
+          : "";
+      const body = sounding.includes(number)
+        ? `<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type></note>`
+        : `<note><rest/><duration>4</duration><voice>1</voice><type>whole</type></note>`;
+      measures.push(`<measure number="${number}">${print}${header}${body}</measure>`);
+    }
+    return `<part id="${id}"><part-name-unused>${name}</part-name-unused>${measures.join("")}</part>`;
+  };
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list>
+    <score-part id="P1"><part-name>Line 1</part-name></score-part>
+    <score-part id="P2"><part-name>Line 2</part-name></score-part>
+    <score-part id="P3"><part-name>Line 3</part-name></score-part>
+    <score-part id="P4"><part-name>Line 4</part-name></score-part>
+  </part-list>
+  ${part("P1", "Line 1", [1, 2, 3, 4])}
+  ${part("P2", "Line 2", [1, 2, 3, 4])}
+  ${part("P3", "Line 3", [5, 6])}
+  ${part("P4", "Line 4", [5, 6])}
+</score-partwise>`;
 }
 
 async function pdfBecomesOrderedPages() {

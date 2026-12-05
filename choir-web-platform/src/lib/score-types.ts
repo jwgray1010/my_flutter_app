@@ -8,6 +8,40 @@ export type CanonicalPartId =
 
 export type AssignablePartId = CanonicalPartId | "IGNORE";
 
+/** Musical staff assignment. This is never a color. */
+export const STAFF_ASSIGNMENT_IDS = [
+  "SOPRANO",
+  "ALTO",
+  "TENOR",
+  "BASS",
+  "SOPRANO_ALTO",
+  "TENOR_BASS",
+  "PART_I",
+  "PART_II",
+  "PIANO",
+  "SOLO",
+  "DESCANT",
+  "DIVISI",
+  "CUSTOM",
+  "IGNORE",
+] as const;
+
+export type StaffAssignmentId = (typeof STAFF_ASSIGNMENT_IDS)[number];
+
+export type StaffAssignmentScope = "SYSTEM" | "LAYOUT_REGION" | "MATCHING_SYSTEMS";
+
+export interface StaffAssignmentCorrection {
+  id: string;
+  staffNumber: number;
+  assignment: StaffAssignmentId;
+  scope: StaffAssignmentScope;
+  pageNumber: number;
+  systemNumber: number;
+  /** Staves present when the director confirmed this. A later layout does not inherit it. */
+  layoutSignature: string;
+  createdAt: string;
+}
+
 export interface RecognizedPart {
   id: string;
   sourceName: string;
@@ -51,6 +85,10 @@ export interface NoteEvent {
   chord?: boolean;
   /** Shared unison: one sounding event may be referenced by more than one logical part. */
   unisonGroupId?: string | null;
+  /** Director-confirmed musical assignment. Automatic guesses do not overwrite it. */
+  staffAssignment?: StaffAssignmentId | null;
+  /** Ignore: the note stays in the score and does not sound. */
+  suppressed?: boolean;
 }
 
 export interface KeyRegion {
@@ -143,6 +181,7 @@ export interface ManualScoreCorrections {
   measureNumberAnchor: MeasureNumberAnchorCorrection | null;
   boundaryFlags: MeasureBoundaryFlag[];
   measurePartEdits: MeasurePartEditCorrection[];
+  staffAssignments: StaffAssignmentCorrection[];
 }
 
 export interface SavedScoreSummary {
