@@ -91,6 +91,26 @@ export interface FixtureSpec {
   accompaniment: boolean;
   soloCount: number;
   omrProbe?: boolean;
+  divisi?: ExpectedDivisiRegion[];
+  unison?: ExpectedUnison;
+  warningCodes?: string[];
+  partRoles?: { partId: string; canonical: string }[];
+}
+
+export interface ExpectedDivisiRegion {
+  partId: string;
+  parentCanonical: string;
+  startMeasure: number;
+  endMeasure: number | null;
+  endAmbiguous: boolean;
+  voices: { staff: number; voice: number }[];
+}
+
+export interface ExpectedUnison {
+  measureStart: number;
+  measureEnd: number;
+  writtenAttacks: number;
+  soundedAttacks: number;
 }
 
 export interface ExpectedEvent {
@@ -120,6 +140,10 @@ export interface ExpectedScore {
   performanceRoute: number[];
   entrances: { partId: string; measure: number }[];
   events: ExpectedEvent[];
+  divisi?: ExpectedDivisiRegion[];
+  unison?: ExpectedUnison;
+  warningCodes?: string[];
+  partRoles?: { partId: string; canonical: string }[];
 }
 
 export interface FixtureProvenance {

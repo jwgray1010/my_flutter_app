@@ -1,5 +1,6 @@
+import { countSoundingAttacks } from "@/lib/playback-model";
 import type { ParsedScore, RecognizedPart } from "@/lib/score-types";
-import type { ExpectedEvent, ExpectedScore } from "./types";
+import type { ExpectedDivisiRegion, ExpectedEvent, ExpectedScore } from "./types";
 
 export type FailureCategory =
   | "voicing"
@@ -249,6 +250,100 @@ export function evaluateParsedScore(id: string, score: ParsedScore, expected: Ex
       )
     );
   }
+  if (expected.partRoles) {
+    for (const role of expected.partRoles) {
+      const part = score.parts.find((candidate) => candidate.id === role.partId);
+      if (part?.canonicalPart !== role.canonical) {
+        failures.push(
+          fail(
+            "voicing",
+            `${role.partId} ${role.canonical}`,
+            part ? `${role.partId} ${part.canonicalPart}` : `${role.partId} missing`,
+            "Voice identity followed pitch order instead of the written voice.",
+            "appendPartNotes"
+          )
+        );
+      }
+    }
+  }
+
+  if (expected.divisi) {
+    const actual = (score.scoreModel?.divisiRegions ?? []).map((region) =>
+      divisiSignature({
+        partId: region.partId,
+        parentCanonical: region.parentCanonical,
+        startMeasure: region.startMeasure,
+        endMeasure: region.endMeasure,
+        endAmbiguous: region.endAmbiguous,
+        voices: region.childVoices,
+      })
+    );
+    const wanted = expected.divisi.map(divisiSignature);
+    if (actual.slice().sort().join(" || ") !== wanted.slice().sort().join(" || ")) {
+      failures.push(
+        fail(
+          "logical-parts",
+          wanted.join(" || ") || "no divisi",
+          actual.join(" || ") || "no divisi",
+          "Divisi was attached to the wrong section or run through the last measure.",
+          "divisiRegions"
+        )
+      );
+    }
+  }
+
+  if (expected.unison) {
+    const events = score.scoreModel?.playback.events ?? [];
+    const span = events.filter(
+      (event) =>
+        event.measureNumber >= expected.unison!.measureStart && event.measureNumber <= expected.unison!.measureEnd
+    );
+    const sounded = countSoundingAttacks(span, new Set(span.map((event) => event.partId)));
+    if (span.length !== expected.unison.writtenAttacks || sounded !== expected.unison.soundedAttacks) {
+      failures.push(
+        fail(
+          "playback-channels",
+          `${expected.unison.writtenAttacks} written, ${expected.unison.soundedAttacks} sounding`,
+          `${span.length} written, ${sounded} sounding`,
+          "Confirmed unison doubled the attack, or notes were added or removed.",
+          "markConfirmedUnison / ScorePlayer.noteEnabled"
+        )
+      );
+    }
+    const outsideGrouped = events.some(
+      (event) =>
+        (event.measureNumber < expected.unison!.measureStart || event.measureNumber > expected.unison!.measureEnd) &&
+        event.unisonGroupId
+    );
+    if (outsideGrouped) {
+      failures.push(
+        fail(
+          "playback-channels",
+          "unison only inside the marked span",
+          "unison group outside the marked span",
+          "A later passage was treated as unison.",
+          "markConfirmedUnison"
+        )
+      );
+    }
+  }
+
+  if (expected.warningCodes) {
+    const codes = new Set((score.scoreModel?.recognitionWarnings ?? []).map((warning) => warning.code));
+    const missing = expected.warningCodes.filter((code) => !codes.has(code));
+    if (missing.length) {
+      failures.push(
+        fail(
+          "voicing",
+          expected.warningCodes.join(", "),
+          [...codes].join(", ") || "no warnings",
+          "Uncertainty was labeled as a definite voicing.",
+          "inferChoirVoicing / divisiRegions"
+        )
+      );
+    }
+  }
+
   const unplayable = score.notes.filter((note) => !PLAYABLE.has(note.partCanonical)).length;
   if (unplayable > 0) {
     failures.push(
@@ -281,6 +376,14 @@ export function buildPlaybackSchedule(score: ParsedScore) {
     startBeat: roundBeat(note.startBeat),
     durationBeats: roundBeat(note.durationBeats),
   }));
+}
+
+function divisiSignature(region: ExpectedDivisiRegion): string {
+  const voices = [...region.voices]
+    .sort((left, right) => left.voice - right.voice || left.staff - right.staff)
+    .map((voice) => `${voice.staff}:${voice.voice}`)
+    .join(",");
+  return `${region.partId}|${region.parentCanonical}|${region.startMeasure}|${region.endMeasure ?? "none"}|${region.endAmbiguous ? "ambiguous" : "closed"}|${voices}`;
 }
 
 function voicingOf(score: ParsedScore): string {

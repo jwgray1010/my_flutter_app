@@ -201,6 +201,40 @@ export function refreshPlayback(score: ParsedScore) {
   score.performanceRoute = built.playback.route;
 }
 
+export function unisonAttackKey(note: {
+  unisonGroupId: string | null;
+  scheduleBeat: number;
+  midi: number;
+}): string | null {
+  if (!note.unisonGroupId) {
+    return null;
+  }
+  return `${note.unisonGroupId}|${note.scheduleBeat}|${note.midi}`;
+}
+
+/** Count attacks heard when the given parts are enabled. Shared unison sounds once. */
+export function countSoundingAttacks(
+  notes: { partId: string; scheduleBeat: number; midi: number; unisonGroupId: string | null }[],
+  enabledPartIds: ReadonlySet<string> | null
+): number {
+  const sounded = new Set<string>();
+  let count = 0;
+  for (const note of notes) {
+    if (enabledPartIds && !enabledPartIds.has(note.partId)) {
+      continue;
+    }
+    const key = unisonAttackKey(note);
+    if (key && sounded.has(key)) {
+      continue;
+    }
+    if (key) {
+      sounded.add(key);
+    }
+    count += 1;
+  }
+  return count;
+}
+
 function expandEvents(notes: NoteEvent[], measures: MeasureInfo[], visits: PlaybackVisit[]): PlaybackEvent[] {
   const byIndex = new Map(measures.map((measure) => [measure.internalIndex, measure]));
   const events: PlaybackEvent[] = [];
