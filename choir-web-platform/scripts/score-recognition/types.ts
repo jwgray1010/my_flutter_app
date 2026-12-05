@@ -81,6 +81,10 @@ export interface FixtureSpec {
   };
   /** Quarter-lengths of measure 1 when it is a written pickup. */
   pickupQuarters?: number;
+  /** Measures that start a new system. */
+  systemBreaks?: number[];
+  /** Measures that start a new page. */
+  pageBreaks?: number[];
   repeat?: RepeatSpec;
   parts: PartSpec[];
   expectedVoicing: string;
