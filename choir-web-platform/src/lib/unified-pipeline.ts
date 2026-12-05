@@ -292,6 +292,7 @@ function interpretUnlocked(input: InterpretInput): ParsedScore {
     tempoRegions: buildTempoRegions(notation.facts, score.measures),
     navigationEvents: navigation,
     normalizedNoteEvents: normalizedEvents(score, notation.rests, systems),
+    printedLabels: notation.facts.printedLabels,
     directorCorrections: [],
     recognitionWarnings: warnings,
     voicingTrace: state.trace,

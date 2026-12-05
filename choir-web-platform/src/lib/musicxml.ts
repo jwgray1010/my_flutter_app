@@ -1,5 +1,5 @@
 import type { RepeatMeasure } from "@/lib/repeats";
-import type { ExtraPartKind } from "@/lib/score-model";
+import type { ExtraPartKind, PrintedStaffLabel } from "@/lib/score-model";
 import type {
   ClefFact,
   DirectionFact,
@@ -59,13 +59,27 @@ export function readMusicXmlNotation(xmlText: string, sourceType: "musicxml" | "
   const credits = readCredits(root);
   const partList = elementChildrenByTag(root.querySelector("part-list"), "score-part");
   const partNameById = new Map<string, string>();
+  const printedLabels: PrintedStaffLabel[] = [];
   for (const item of partList) {
     const id = item.getAttribute("id")?.trim() ?? "";
     if (!id) {
       continue;
     }
-    const partName = textOf(item.querySelector("part-name")) || "Part";
-    partNameById.set(id, partName || "Part");
+    const printedName = textOf(item.querySelector("part-name"));
+    const partName = printedName || "Part";
+    partNameById.set(id, partName);
+    if (printedName) {
+      printedLabels.push({ partId: id, measureNumber: null, source: "part-name", text: printedName });
+    }
+    const abbreviation = textOf(item.querySelector("part-abbreviation"));
+    if (abbreviation) {
+      printedLabels.push({
+        partId: id,
+        measureNumber: null,
+        source: "part-abbreviation",
+        text: abbreviation,
+      });
+    }
   }
 
   const partNodes = elementChildrenByTag(root, "part");
@@ -90,13 +104,32 @@ export function readMusicXmlNotation(xmlText: string, sourceType: "musicxml" | "
     const sourcePartId = partNode.getAttribute("id") ?? `P${idx + 1}`;
     const sourceName = partNameById.get(sourcePartId) ?? `Part ${idx + 1}`;
     const partTimeline = idx === 0 ? timeline : readPartTimeline(partNode);
+    for (const direction of partTimeline.directions) {
+      if (!direction.text) {
+        continue;
+      }
+      printedLabels.push({
+        partId: sourcePartId,
+        measureNumber: direction.measureNumber,
+        source: "direction",
+        text: direction.text,
+      });
+    }
     const staves = estimatePartStaves(partNode);
-    const piano = partLooksLikePiano(sourceName, staves, readClefSigns(partNode));
+    const clefSigns = readClefSigns(partNode);
+    const identity = resolvePartIdentity({
+      partName: sourceName,
+      staves,
+      clefSigns,
+      labels: printedLabels.filter((label) => label.partId === sourcePartId),
+    });
     appendPartNotes(partTimeline.notes, {
       sourcePartId,
       sourceName,
       staves,
-      piano,
+      piano: identity.piano,
+      detected: identity.detected,
+      pairedTexts: identity.pairedTexts,
       parts,
       notes,
     });
@@ -140,6 +173,7 @@ export function readMusicXmlNotation(xmlText: string, sourceType: "musicxml" | "
     facts: {
       credits,
       partNames: [...partNameById.entries()].map(([id, name]) => ({ id, name })),
+      printedLabels,
       directions,
       staffKeys,
       prints,
@@ -497,6 +531,8 @@ function appendPartNotes(
     sourceName: string;
     staves: number;
     piano: boolean;
+    detected: PartDetection;
+    pairedTexts: string[];
     parts: RecognizedPart[];
     notes: NoteEvent[];
   }
@@ -504,7 +540,7 @@ function appendPartNotes(
   if (input.piano || rawNotes.length === 0) {
     const detected = input.piano
       ? { canonicalPart: "PIANO" as const, confident: true, isSolo: false, extraKind: null }
-      : detectCanonicalPart(input.sourceName);
+      : input.detected;
     const part = makePart({
       id: input.sourcePartId,
       sourceName: input.sourceName,
@@ -545,7 +581,7 @@ function appendPartNotes(
     })
     .sort((a, b) => a.staff - b.staff || a.voice - b.voice);
   const substantive = streams.filter((stream) => stream.notes.length >= 6 && stream.measureCount >= 3);
-  const parentRole = detectCanonicalPart(input.sourceName);
+  const parentRole = input.detected;
   if (substantive.length < 2) {
     const detected = parentRole;
     const part = makePart({
@@ -566,7 +602,10 @@ function appendPartNotes(
     return;
   }
   const selected = substantive;
-  const namedRoles = !splitByStaff ? detectPairedVoiceNames(input.sourceName, selected.length) : null;
+  const namedRoles = !splitByStaff
+    ? detectPairedVoiceNames(input.sourceName, selected.length) ??
+      (isAssignedRole(input.detected) ? null : firstPairedNames(input.pairedTexts, selected.length))
+    : null;
 
   selected.forEach((stream, index) => {
     const detected = namedRoles?.[index]
@@ -793,6 +832,91 @@ function estimatePartStaves(partNode: Element) {
   const firstMeasure = elementChildrenByTag(partNode, "measure")[0];
   const staves = parseIntOr(textOf(firstMeasure?.querySelector("attributes > staves")), 1);
   return Math.max(1, staves);
+}
+
+interface PartDetection {
+  canonicalPart: CanonicalPartId;
+  confident: boolean;
+  isSolo: boolean;
+  extraKind: ExtraPartKind | null;
+}
+
+function resolvePartIdentity(input: {
+  partName: string;
+  staves: number;
+  clefSigns: string[];
+  labels: PrintedStaffLabel[];
+}): { detected: PartDetection; piano: boolean; pairedTexts: string[] } {
+  const abbreviation = input.labels.find((label) => label.source === "part-abbreviation")?.text ?? null;
+  const directionTexts = input.labels
+    .filter((label) => label.source === "direction")
+    .map((label) => label.text);
+  const fromName = detectCanonicalPart(input.partName);
+  const fromAbbreviation = abbreviation ? detectCanonicalPart(abbreviation) : null;
+  const looksLikePiano =
+    partLooksLikePiano(input.partName, input.staves, input.clefSigns) ||
+    (abbreviation != null && partLooksLikePiano(abbreviation, input.staves, input.clefSigns));
+
+  let detected = fromName;
+  if (!isAssignedRole(detected) && fromAbbreviation && isAssignedRole(fromAbbreviation)) {
+    detected = mergeDetection(fromName, fromAbbreviation);
+  }
+  if (!isAssignedRole(detected) && !looksLikePiano) {
+    const agreed = agreedDirectionRole(directionTexts);
+    if (agreed) {
+      detected = mergeDetection(fromName, agreed);
+    }
+  }
+
+  const pairedTexts = [abbreviation, ...directionTexts].filter((text): text is string => Boolean(text));
+  const piano = detected.canonicalPart === "PIANO" || (looksLikePiano && !isChoirRole(detected));
+  return { detected, piano, pairedTexts };
+}
+
+function agreedDirectionRole(texts: string[]): PartDetection | null {
+  let chosen: PartDetection | null = null;
+  for (const text of texts) {
+    const detected = detectCanonicalPart(text);
+    if (!isAssignedRole(detected)) {
+      continue;
+    }
+    if (!chosen) {
+      chosen = detected;
+      continue;
+    }
+    if (chosen.canonicalPart !== detected.canonicalPart || chosen.extraKind !== detected.extraKind) {
+      return null;
+    }
+  }
+  return chosen;
+}
+
+function mergeDetection(base: PartDetection, role: PartDetection): PartDetection {
+  const extraKind = role.extraKind ?? base.extraKind;
+  return {
+    canonicalPart: role.canonicalPart,
+    confident: true,
+    isSolo: role.isSolo || base.isSolo || extraKind === "SOLO" || extraKind === "DESCANT",
+    extraKind,
+  };
+}
+
+function isAssignedRole(detected: PartDetection): boolean {
+  return detected.confident && detected.canonicalPart !== "UNKNOWN";
+}
+
+function isChoirRole(detected: PartDetection): boolean {
+  return isAssignedRole(detected) && detected.canonicalPart !== "PIANO";
+}
+
+function firstPairedNames(texts: string[], voiceCount: number): (CanonicalPartId | null)[] | null {
+  for (const text of texts) {
+    const roles = detectPairedVoiceNames(text, voiceCount);
+    if (roles) {
+      return roles;
+    }
+  }
+  return null;
 }
 
 function detectCanonicalPart(sourceName: string): {

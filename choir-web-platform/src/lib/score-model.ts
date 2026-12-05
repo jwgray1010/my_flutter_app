@@ -234,6 +234,14 @@ export interface LogicalPartModel {
 
 export type ExtraPartKind = "SOLO" | "DESCANT" | "CUE" | "OPTIONAL" | "SMALL_GROUP" | "FEATURED";
 
+/** Printed text kept before part classification. Header fields have no measure. */
+export interface PrintedStaffLabel {
+  partId: string;
+  measureNumber: number | null;
+  source: "part-name" | "part-abbreviation" | "direction";
+  text: string;
+}
+
 export interface ActivityRegion {
   partId: string;
   startMeasure: number;
@@ -410,6 +418,7 @@ export interface ScoreModel {
   tempoRegions: TempoRegion[];
   navigationEvents: NavigationEvent[];
   normalizedNoteEvents: NormalizedNoteEvent[];
+  printedLabels: PrintedStaffLabel[];
   directorCorrections: DirectorCorrection[];
   recognitionWarnings: StructuredWarning[];
   voicingTrace: VoicingTraceEntry[];

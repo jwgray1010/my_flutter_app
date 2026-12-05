@@ -272,7 +272,9 @@ function buildMusicXml(spec: FixtureSpec): string {
   const partList = spec.parts
     .map(
       (part) =>
-        `    <score-part id="${escapeXml(part.id)}"><part-name>${escapeXml(part.name)}</part-name></score-part>`
+        `    <score-part id="${escapeXml(part.id)}"><part-name>${escapeXml(part.name)}</part-name>${
+          part.abbreviation ? `<part-abbreviation>${escapeXml(part.abbreviation)}</part-abbreviation>` : ""
+        }</score-part>`
     )
     .join("\n");
   const parts = spec.parts.map((part, index) => renderPart(spec, part, index)).join("\n");
@@ -305,6 +307,13 @@ function renderMeasure(spec: FixtureSpec, part: PartSpec, measure: number, partI
     const marks = spec.navigation?.find((entry) => entry.measure === measure)?.marks ?? [];
     if (marks.length) {
       chunks.push(renderNavigation(marks));
+    }
+  }
+  for (const label of part.directionWords ?? []) {
+    if (label.measure === measure && label.text.trim()) {
+      chunks.push(
+        `      <direction><direction-type><words>${escapeXml(label.text)}</words></direction-type></direction>`
+      );
     }
   }
   const header = renderAttributes(spec, part, measure, partIndex);
