@@ -1,7 +1,18 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { StaffColorPreference } from "@/components/staff-color-preference";
 import { ScorePlayer, type PlaybackSnapshot } from "@/lib/score-player";
+import {
+  DEFAULT_STAFF_COLOR_PALETTE,
+  SHOW_STAFF_COLORS_DEFAULT,
+  SHOW_STAFF_COLORS_STORAGE_KEY,
+  STAFF_COLOR_PALETTE_STORAGE_KEY,
+  assignmentColor,
+  readStoredPalette,
+  staffColorMarkers,
+  type StaffColorPalette,
+} from "@/lib/staff-colors";
 import {
   ACCOMPANIMENT_OPTIONS,
   CHOIR_VOICING_OPTIONS,
@@ -112,10 +123,33 @@ export default function Home() {
   const [assignmentDraft, setAssignmentDraft] = useState<Record<string, AssignablePartId>>({});
   const [startingMeasureValue, setStartingMeasureValue] = useState("1");
   const [showTechnicalDetails, setShowTechnicalDetails] = useState(false);
+  const [showStaffColors, setShowStaffColors] = useState(SHOW_STAFF_COLORS_DEFAULT);
+  const [staffPalette, setStaffPalette] = useState<StaffColorPalette>(DEFAULT_STAFF_COLOR_PALETTE);
+  const [staffColorPrefsLoaded, setStaffColorPrefsLoaded] = useState(false);
   const uploadInputRef = useRef<HTMLInputElement>(null);
   const replaceInputRef = useRef<HTMLInputElement>(null);
   const playerRef = useRef<ScorePlayer | null>(null);
   const pendingTempoPercentRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const storedShow = window.localStorage.getItem(SHOW_STAFF_COLORS_STORAGE_KEY);
+    const storedPalette = readStoredPalette(window.localStorage.getItem(STAFF_COLOR_PALETTE_STORAGE_KEY));
+    if (storedShow === "true") {
+      setShowStaffColors(true);
+    }
+    if (storedPalette) {
+      setStaffPalette(storedPalette);
+    }
+    setStaffColorPrefsLoaded(true);
+  }, []);
+
+  useEffect(() => {
+    if (!staffColorPrefsLoaded) {
+      return;
+    }
+    window.localStorage.setItem(SHOW_STAFF_COLORS_STORAGE_KEY, showStaffColors ? "true" : "false");
+    window.localStorage.setItem(STAFF_COLOR_PALETTE_STORAGE_KEY, JSON.stringify(staffPalette));
+  }, [showStaffColors, staffColorPrefsLoaded, staffPalette]);
 
   useEffect(() => {
     if (typeof window === "undefined") {
@@ -487,6 +521,23 @@ export default function Home() {
   };
 
   const playbackChannels = score?.scoreModel?.playback.channels ?? [];
+  const staffMarkers = useMemo(
+    () => (score ? staffColorMarkers(score, staffPalette, showStaffColors) : []),
+    [score, showStaffColors, staffPalette]
+  );
+  const partColors = useMemo(() => {
+    if (!showStaffColors) {
+      return null;
+    }
+    const colors: Record<string, string> = {};
+    for (const part of score?.parts ?? []) {
+      const color = assignmentColor(staffMarkers, part.id);
+      if (color) {
+        colors[part.id] = color;
+      }
+    }
+    return colors;
+  }, [score, showStaffColors, staffMarkers]);
 
   const handleToggleChannel = (channelId: string) => {
     setSelectedChannelIds((current) => {
@@ -812,6 +863,7 @@ export default function Home() {
             selectedChannelIds={selectedChannelIds}
             onToggleChannel={handleToggleChannel}
             onSelectChoirChannels={handleSelectChoirChannels}
+            partColors={partColors}
             largeButtons
           />
         </main>
@@ -862,6 +914,7 @@ export default function Home() {
             selectedChannelIds={selectedChannelIds}
             onToggleChannel={handleToggleChannel}
             onSelectChoirChannels={handleSelectChoirChannels}
+            partColors={partColors}
             largeButtons
           />
         </main>
@@ -1155,6 +1208,15 @@ export default function Home() {
         {activePanel === "review" ? (
           <section className="rounded-3xl border border-zinc-700 bg-[#20242b] p-5">
             <h2 className="text-xl font-semibold">Recognition Review</h2>
+            <div className="mt-4">
+              <StaffColorPreference
+                show={showStaffColors}
+                palette={staffPalette}
+                score={loadedScoreRecord?.parsedScore ?? score}
+                onShowChange={setShowStaffColors}
+                onPaletteChange={setStaffPalette}
+              />
+            </div>
             {loadedScoreRecord ? (
               <>
                 <p className="mt-2 text-sm text-zinc-300">{loadedScoreRecord.title}</p>
@@ -1576,6 +1638,15 @@ export default function Home() {
         {activePanel === "rehearsal" ? (
           <section className="rounded-3xl border border-zinc-700 bg-[#20242b] p-5">
             <h2 className="text-lg font-semibold">Rehearsal</h2>
+            <div className="mt-4">
+              <StaffColorPreference
+                show={showStaffColors}
+                palette={staffPalette}
+                score={score}
+                onShowChange={setShowStaffColors}
+                onPaletteChange={setStaffPalette}
+              />
+            </div>
             <RemoteControlPanel
               scoreLoaded={Boolean(score)}
               snapshot={snapshot}
@@ -1610,6 +1681,7 @@ export default function Home() {
               selectedChannelIds={selectedChannelIds}
               onToggleChannel={handleToggleChannel}
               onSelectChoirChannels={handleSelectChoirChannels}
+              partColors={partColors}
             />
             <div className="mt-5 rounded-xl border border-zinc-700 bg-zinc-900/35 p-3">
               <h3 className="text-sm font-semibold">Detected Parts</h3>
@@ -1912,6 +1984,7 @@ function RemoteControlPanel(props: {
   selectedChannelIds?: Set<string> | null;
   onToggleChannel?: (channelId: string) => void;
   onSelectChoirChannels?: () => void;
+  partColors?: Record<string, string> | null;
   largeButtons?: boolean;
 }) {
   const sizeClasses = props.largeButtons
@@ -1974,6 +2047,13 @@ function RemoteControlPanel(props: {
                       selected ? "bg-cyan-400 text-black" : "bg-zinc-700 text-zinc-100"
                     }`}
                   >
+                    {props.partColors?.[channel.id] ? (
+                      <span
+                        aria-hidden
+                        className="mr-2 inline-block h-3 w-3 rounded-full align-middle"
+                        style={{ backgroundColor: props.partColors[channel.id] }}
+                      />
+                    ) : null}
                     {channel.label}
                     {channel.entersAtMeasure != null && channel.entersAtMeasure > 1
                       ? ` m.${channel.entersAtMeasure}`

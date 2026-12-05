@@ -4,6 +4,12 @@ import path from "node:path";
 import { rasterizePdfPages } from "@/lib/normalize-pages";
 import { PIPELINE_VERSION } from "@/lib/score-model";
 import type { ParsedScore } from "@/lib/score-types";
+import {
+  DEFAULT_STAFF_COLOR_PALETTE,
+  colorRoleForAssignment,
+  musicalIdentity,
+  staffColorMarkers,
+} from "@/lib/staff-colors";
 import { guardLockedVoicing, interpretUnifiedScore } from "@/lib/unified-pipeline";
 import { assignChoirRegisters } from "@/lib/voicing";
 import { SYNTHETIC_FIXTURES } from "./catalog";
@@ -15,6 +21,7 @@ export async function runArchitectureChecks() {
   duplicateWrittenMeasureIsRejected();
   legacyProcessorIsRejected();
   dalCapoStopsAtFine();
+  colorsLeaveTheMusicUnchanged();
   await pdfBecomesOrderedPages();
   console.log("Architecture checks passed.");
 }
@@ -151,6 +158,82 @@ function dalCapoStopsAtFine() {
   const labels = score.measures.map((measure) => measure.displayLabel);
   if (new Set(labels).size !== labels.length) {
     throw new Error("DUPLICATE WRITTEN MEASURE");
+  }
+}
+
+function colorsLeaveTheMusicUnchanged() {
+  if (colorRoleForAssignment({ canonicalPart: "SOPRANO", sourceName: "Soprano" }) !== "soprano") {
+    throw new Error("Soprano color did not follow the assigned part.");
+  }
+  if (colorRoleForAssignment({ canonicalPart: "SOPRANO", sourceName: "Soprano/Alto" }) !== "soprano") {
+    throw new Error("A soprano assignment was recolored as a combined staff.");
+  }
+  if (colorRoleForAssignment({ canonicalPart: "UNKNOWN", sourceName: "Part 1" }) !== "part-1") {
+    throw new Error("Part I did not keep its visual color.");
+  }
+  if (colorRoleForAssignment({ canonicalPart: "UNKNOWN", sourceName: "Part 2" }) !== "part-2") {
+    throw new Error("Part II did not keep its visual color.");
+  }
+  if (colorRoleForAssignment({ canonicalPart: "SOPRANO", extraKind: "SOLO", sourceName: "Solo" }) !== "solo") {
+    throw new Error("Solo color did not follow the extra part.");
+  }
+  if (colorRoleForAssignment({ canonicalPart: "SOPRANO", extraKind: "DESCANT", sourceName: "Descant" }) !== "descant") {
+    throw new Error("Descant color did not follow the extra part.");
+  }
+  if (colorRoleForAssignment({ canonicalPart: "UNKNOWN", sourceName: "Voice" }) !== "unassigned") {
+    throw new Error("An unnamed voice was given a section color.");
+  }
+  if (colorRoleForAssignment({ canonicalPart: "PIANO", sourceName: "Piano" }) !== "piano") {
+    throw new Error("Piano color did not follow the assigned part.");
+  }
+
+  for (const id of ["reg-piano-grand", "reg-satb-soprano-divisi", "reg-two-part-labels", "dev-solo"]) {
+    const spec = SYNTHETIC_FIXTURES.find((fixture) => fixture.id === id);
+    if (!spec) {
+      throw new Error(`Missing ${id} fixture.`);
+    }
+    const score = interpretUnifiedScore({
+      xml: realizeFixture(spec).xml,
+      sourceType: "musicxml",
+      sourceUploadType: "MUSICXML",
+      pageCount: 1,
+      setup: spec.setup,
+    });
+    if (!score.notes.length || !score.measures.length || !score.scoreModel?.playback.events.length) {
+      throw new Error(`${id} had no music to compare.`);
+    }
+    const before = JSON.stringify(musicalIdentity(score));
+    const hidden = staffColorMarkers(score, DEFAULT_STAFF_COLOR_PALETTE, false);
+    if (hidden.length) {
+      throw new Error(`${id} drew staff colors while the preference was off.`);
+    }
+    const shown = staffColorMarkers(score, DEFAULT_STAFF_COLOR_PALETTE, true);
+    if (!shown.length) {
+      throw new Error(`${id} drew no staff colors while the preference was on.`);
+    }
+    const partIds = new Set(score.parts.map((part) => part.id));
+    for (const marker of shown) {
+      if (!partIds.has(marker.partId)) {
+        throw new Error(`${id} color marker ${marker.partId} is not an assigned part.`);
+      }
+      if (marker.color !== DEFAULT_STAFF_COLOR_PALETTE[marker.role]) {
+        throw new Error(`${id} marker color did not come from the palette.`);
+      }
+    }
+    const edited = { ...DEFAULT_STAFF_COLOR_PALETTE, soprano: "#111111", piano: "#222222" };
+    const recolored = staffColorMarkers(score, edited, true);
+    for (const marker of recolored) {
+      if (marker.role === "soprano" && marker.color !== "#111111") {
+        throw new Error(`${id} soprano marker ignored the visual preference.`);
+      }
+      if (marker.role === "piano" && marker.color !== "#222222") {
+        throw new Error(`${id} piano marker ignored the visual preference.`);
+      }
+    }
+    const after = JSON.stringify(musicalIdentity(score));
+    if (before !== after) {
+      throw new Error(`${id} changed parts, notes, measures, or playback events when staff colors changed.`);
+    }
   }
 }
 
