@@ -12,6 +12,7 @@ import {
 } from "@/lib/staff-colors";
 import { refreshPlayback } from "@/lib/playback-model";
 import { applyStaffAssignments, createStaffAssignment } from "@/lib/staff-assignments";
+import { eventsForRepeatMode } from "@/lib/playback-model";
 import { defaultDirectorTempo, secondsBetweenBeats } from "@/lib/tempo-playback";
 import { guardLockedVoicing, interpretUnifiedScore, syncNoteCanonicals } from "@/lib/unified-pipeline";
 import { assignChoirRegisters } from "@/lib/voicing";
@@ -27,6 +28,7 @@ export async function runArchitectureChecks() {
   colorsLeaveTheMusicUnchanged();
   scopedStaffCorrectionStaysMusical();
   editingBpmChangesTimingNotPitch();
+  repeatsAndTiesFollowThePrintedRoute();
   await pdfBecomesOrderedPages();
   console.log("Architecture checks passed.");
 }
@@ -515,6 +517,109 @@ function tempoScoreXml(marks: Array<{ measure: number; sound?: number; words?: s
   <part-list><score-part id="P1"><part-name>Soprano</part-name></score-part></part-list>
   <part id="P1">${measures.join("")}</part>
 </score-partwise>`;
+}
+
+function repeatsAndTiesFollowThePrintedRoute() {
+  const repeated = interpretUnifiedScore({
+    xml: `<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list>
+    <score-part id="P1"><part-name>Soprano</part-name></score-part>
+    <score-part id="P2"><part-name>Alto</part-name></score-part>
+  </part-list>
+  <part id="P1">
+    <measure number="1"><attributes><divisions>1</divisions><key><fifths>0</fifths><mode>major</mode></key><time><beats>4</beats><beat-type>4</beat-type></time></attributes><note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice></note></measure>
+    <measure number="2"><note><pitch><step>D</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice></note></measure>
+    <measure number="3"><note><pitch><step>E</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice></note></measure>
+    <measure number="4"><note><pitch><step>F</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice></note></measure>
+  </part>
+  <part id="P2">
+    <measure number="1"><barline location="left"><repeat direction="forward"/></barline><attributes><divisions>1</divisions><key><fifths>0</fifths><mode>major</mode></key><time><beats>4</beats><beat-type>4</beat-type></time></attributes><note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice></note></measure>
+    <measure number="2"><note><pitch><step>D</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice></note></measure>
+    <measure number="3"><note><pitch><step>E</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice></note></measure>
+    <measure number="4"><note><pitch><step>F</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice></note><barline location="right"><repeat direction="backward"/></barline></measure>
+  </part>
+</score-partwise>`,
+    sourceType: "musicxml",
+    sourceUploadType: "MUSICXML",
+    pageCount: 1,
+  });
+  if (repeated.measures.length !== 4) {
+    throw new Error("A repeat duplicated the written measures.");
+  }
+  if ((repeated.performanceRoute ?? []).join(",") !== "1,2,3,4,1,2,3,4") {
+    throw new Error(`Repeat on a later part was ignored: ${repeated.performanceRoute?.join(",")}`);
+  }
+  const follow = eventsForRepeatMode(repeated, "follow-score");
+  const ignore = eventsForRepeatMode(repeated, "ignore");
+  if (follow.events.length !== repeated.scoreModel?.playback.events.length) {
+    throw new Error("Follow Score expanded the stored route a second time.");
+  }
+  if (ignore.visits.length !== 4 || ignore.events.length !== repeated.notes.length) {
+    throw new Error("Ignore Repeats did not play the written measures once.");
+  }
+
+  const ending = interpretUnifiedScore({
+    xml: `<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>Soprano</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1"><barline location="left"><repeat direction="forward"/></barline><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes><note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice></note></measure>
+    <measure number="2"><note><pitch><step>D</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice></note></measure>
+    <measure number="3"><barline location="left"><ending number="1" type="start"/></barline><note><pitch><step>E</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice></note></measure>
+    <measure number="4"><note><pitch><step>F</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice></note><barline location="right"><ending number="1" type="stop"/><repeat direction="backward"/></barline></measure>
+    <measure number="5"><barline location="left"><ending number="2" type="start"/></barline><note><pitch><step>G</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice></note></measure>
+  </part>
+</score-partwise>`,
+    sourceType: "musicxml",
+    sourceUploadType: "MUSICXML",
+    pageCount: 1,
+  });
+  if ((ending.performanceRoute ?? []).join(",") !== "1,2,3,4,1,2,5") {
+    throw new Error(`A two-measure ending was not kept together: ${ending.performanceRoute?.join(",")}`);
+  }
+  if (ending.measures.length !== 5) {
+    throw new Error("The ending route duplicated written measures.");
+  }
+
+  const slur = interpretUnifiedScore({
+    xml: `<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>Soprano</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><notations><slur type="start"/></notations></note>
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><notations><slur type="stop"/></notations></note>
+    </measure>
+  </part>
+</score-partwise>`,
+    sourceType: "musicxml",
+    sourceUploadType: "MUSICXML",
+    pageCount: 1,
+  });
+  if (slur.notes.length !== 2 || slur.notes.some((note) => note.durationBeats !== 1)) {
+    throw new Error("A slur was played as a tie.");
+  }
+
+  const cue = interpretUnifiedScore({
+    xml: `<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>Soprano</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><tie type="start"/><voice>1</voice><notations><tied type="start"/></notations></note>
+      <note><cue/><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><tie type="stop"/><voice>1</voice><notations><tied type="stop"/></notations></note>
+      <note><cue/><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note>
+    </measure>
+  </part>
+</score-partwise>`,
+    sourceType: "musicxml",
+    sourceUploadType: "MUSICXML",
+    pageCount: 1,
+  });
+  if (cue.notes.length !== 1 || cue.notes[0].durationBeats !== 2 || cue.notes[0].midi !== 60) {
+    throw new Error(`A tied cue was dropped or an unrelated cue was played (${cue.notes.length}).`);
+  }
 }
 
 function blankPdf(pageCount: number): Buffer {

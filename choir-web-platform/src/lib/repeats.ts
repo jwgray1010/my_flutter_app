@@ -4,6 +4,8 @@ export interface RepeatMeasure {
   repeatBackward: boolean;
   repeatTimes: number;
   ending: number | null;
+  /** The ending barline closes on this measure. Later measures do not inherit it. */
+  endingStop?: boolean;
 }
 
 /**

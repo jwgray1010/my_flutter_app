@@ -88,7 +88,7 @@ function buildExpected(spec: FixtureSpec): ExpectedScore {
     }
   }
 
-  const events: ExpectedEvent[] = [];
+  const pending: TaggedEvent[] = [];
   const entrances: { partId: string; measure: number }[] = [];
   let logicalPartCount = 0;
   let pianoEntrance: number | null = null;
@@ -97,7 +97,7 @@ function buildExpected(spec: FixtureSpec): ExpectedScore {
     const ids = logicalStreamIds(spec, part);
     if (part.piano) {
       const merged = mergeTies(soundingEvents(spec, part, part.id));
-      events.push(...merged);
+      pending.push(...merged);
       const entrance = firstMeasure(merged, spec);
       if (entrance != null) {
         pianoEntrance = pianoEntrance == null ? entrance : Math.min(pianoEntrance, entrance);
@@ -107,7 +107,7 @@ function buildExpected(spec: FixtureSpec): ExpectedScore {
     logicalPartCount += ids.length;
     for (const id of ids) {
       const streamEvents = mergeTies(soundingEvents(spec, part, id));
-      events.push(...streamEvents);
+      pending.push(...streamEvents);
       const entrance = firstMeasure(streamEvents, spec);
       if (entrance != null) {
         entrances.push({ partId: id, measure: entrance });
@@ -131,7 +131,7 @@ function buildExpected(spec: FixtureSpec): ExpectedScore {
     unison: spec.unison,
     warningCodes: spec.warningCodes,
     partRoles: spec.partRoles,
-    events,
+    events: finishTies(pending),
   };
 }
 
@@ -341,6 +341,7 @@ function specNotesOverlap(spec: FixtureSpec, leftVoice: VoiceSpec, rightVoice: V
 interface TaggedEvent extends ExpectedEvent {
   tieStart: boolean;
   tieStop: boolean;
+  cue?: boolean;
 }
 
 function soundingEvents(spec: FixtureSpec, part: PartSpec, partId: string): TaggedEvent[] {
@@ -354,7 +355,7 @@ function soundingEvents(spec: FixtureSpec, part: PartSpec, partId: string): Tagg
     const staff = voice.staff ?? 1;
     const octave = clefOctave(part, staff);
     for (const note of voice.notes) {
-      if (note.cue) {
+      if (note.cue && !note.tie) {
         continue;
       }
       events.push({
@@ -364,6 +365,7 @@ function soundingEvents(spec: FixtureSpec, part: PartSpec, partId: string): Tagg
         duration: note.duration,
         tieStart: note.tie === "start" || note.tie === "continue",
         tieStop: note.tie === "stop" || note.tie === "continue",
+        cue: Boolean(note.cue),
       });
     }
   }
@@ -375,7 +377,7 @@ function clefOctave(part: PartSpec, staff: number): number {
   return clef?.octaveChange ?? 0;
 }
 
-function mergeTies(events: TaggedEvent[]): ExpectedEvent[] {
+function mergeTies(events: TaggedEvent[]): TaggedEvent[] {
   const open = new Map<string, TaggedEvent>();
   const merged: TaggedEvent[] = [];
   for (const event of events) {
@@ -388,6 +390,7 @@ function mergeTies(events: TaggedEvent[]): ExpectedEvent[] {
     ) {
       previous.duration += event.duration;
       previous.tieStart = event.tieStart;
+      previous.cue = Boolean(previous.cue && event.cue);
       if (!event.tieStart) {
         open.delete(key);
       }
@@ -401,12 +404,48 @@ function mergeTies(events: TaggedEvent[]): ExpectedEvent[] {
       open.delete(key);
     }
   }
-  return merged.map((event) => ({
-    partId: event.partId,
-    startBeat: event.startBeat,
-    midi: event.midi,
-    duration: event.duration,
-  }));
+  return merged;
+}
+
+function finishTies(events: TaggedEvent[]): ExpectedEvent[] {
+  const sorted = [...events].sort(
+    (left, right) => left.startBeat - right.startBeat || left.partId.localeCompare(right.partId) || left.midi - right.midi
+  );
+  const open: TaggedEvent[] = [];
+  const removed = new Set<TaggedEvent>();
+  for (const event of sorted) {
+    if (event.tieStop) {
+      const match = open.findIndex(
+        (previous) =>
+          previous.partId !== event.partId &&
+          previous.tieStart &&
+          previous.midi === event.midi &&
+          Math.abs(previous.startBeat + previous.duration - event.startBeat) < 0.02
+      );
+      if (match >= 0) {
+        const previous = open[match];
+        previous.duration += event.duration;
+        previous.tieStart = event.tieStart;
+        previous.cue = Boolean(previous.cue && event.cue);
+        removed.add(event);
+        if (!event.tieStart) {
+          open.splice(match, 1);
+        }
+        continue;
+      }
+    }
+    if (event.tieStart) {
+      open.push(event);
+    }
+  }
+  return sorted
+    .filter((event) => !removed.has(event) && !event.cue)
+    .map((event) => ({
+      partId: event.partId,
+      startBeat: event.startBeat,
+      midi: event.midi,
+      duration: event.duration,
+    }));
 }
 
 function buildMusicXml(spec: FixtureSpec): string {
@@ -450,7 +489,8 @@ function renderMeasure(spec: FixtureSpec, part: PartSpec, measure: number, partI
   if (spec.pageBreaks?.includes(measure)) {
     chunks.push(`      <print new-page="yes"/>`);
   }
-  if (partIndex === 0) {
+  const navigationHost = spec.navigationPart ?? spec.parts[0]?.id;
+  if (part.id === navigationHost) {
     const marks = spec.navigation?.find((entry) => entry.measure === measure)?.marks ?? [];
     if (marks.length) {
       chunks.push(renderNavigation(marks));

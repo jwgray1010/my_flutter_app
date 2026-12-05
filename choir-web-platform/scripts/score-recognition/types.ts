@@ -73,6 +73,8 @@ export interface FixtureSpec {
   keyChangeScope?: "all" | "first-part";
   credit?: string;
   navigation?: { measure: number; marks: Array<"segno" | "coda" | "to-coda" | "ds-al-coda" | "fine" | "dc-al-fine"> }[];
+  /** Part that carries the navigation marks. Defaults to the first part. */
+  navigationPart?: string;
   routeOverride?: number[];
   setup?: {
     choirVoicing: "AUTO" | "UNISON" | "TWO_PART" | "SA" | "SS" | "SSA" | "SSAA" | "SAT" | "SAB" | "SATB" | "TTB" | "TTBB" | "SSAATTBB" | "CUSTOM";

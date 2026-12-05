@@ -6,6 +6,7 @@ import {
   updateSavedScoreContent,
   updateDirectorTempo,
   updateLastTempoPercent,
+  updateRepeatMode,
 } from "@/lib/server/my-music-db";
 import { randomUUID } from "node:crypto";
 import {
@@ -21,9 +22,10 @@ import {
   isStaffAssignmentId,
   isStaffAssignmentScope,
 } from "@/lib/staff-assignments";
+import { normalizeRepeatMode } from "@/lib/playback-model";
 import { defaultDirectorTempo, normalizeDirectorTempo } from "@/lib/tempo-playback";
 import { applyDirectorVoicing } from "@/lib/unified-pipeline";
-import type { AssignablePartId, DirectorTempo, MeasurePartEditEvent, StaffAssignmentId, StaffAssignmentScope, TempoMode } from "@/lib/score-types";
+import type { AssignablePartId, DirectorTempo, MeasurePartEditEvent, RepeatMode, StaffAssignmentId, StaffAssignmentScope, TempoMode } from "@/lib/score-types";
 
 export const runtime = "nodejs";
 
@@ -66,6 +68,10 @@ export async function PATCH(
       }
     | {
         action: "resetTempo";
+      }
+    | {
+        action: "saveRepeatMode";
+        repeatMode: RepeatMode;
       }
     | {
         action: "updateAssignments";
@@ -168,6 +174,11 @@ export async function PATCH(
     });
     const updated = getSavedScoreById(id);
     return NextResponse.json({ item: updated });
+  }
+
+  if (body.action === "saveRepeatMode") {
+    updateRepeatMode(id, normalizeRepeatMode(body.repeatMode));
+    return NextResponse.json({ item: getSavedScoreById(id) });
   }
 
   if (body.action === "saveTempo" || body.action === "resetTempo") {

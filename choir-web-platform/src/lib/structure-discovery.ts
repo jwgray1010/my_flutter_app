@@ -293,34 +293,55 @@ export function buildNavigation(measures: MeasureInfo[], facts: StructuralFacts)
       });
     }
   });
-  for (const direction of facts.directions) {
+  const seen = new Set<string>();
+  const push = (event: NavigationEvent) => {
+    const key = `${event.kind}:${event.measureIndex}`;
+    if (seen.has(key)) {
+      return;
+    }
+    seen.add(key);
+    events.push(event);
+  };
+  for (const label of facts.printedLabels) {
+    if (label.source !== "direction" || label.measureNumber == null) {
+      continue;
+    }
+    const measureIndex = measures.findIndex((measure) => measure.displayNumber === label.measureNumber);
+    if (measureIndex < 0) {
+      continue;
+    }
+    const direction: DirectionFact = {
+      measureIndex,
+      measureNumber: label.measureNumber,
+      text: label.text,
+      symbols: [],
+    };
     const text = direction.text;
-    const symbols = new Set(direction.symbols);
-    if (symbols.has("segno") || /\bsegno\b/i.test(text)) {
-      events.push(nav("SEGNO", direction));
+    if (/\bsegno\b/i.test(text)) {
+      push(nav("SEGNO", direction));
     }
-    if (symbols.has("coda") || /^\s*coda\b/i.test(text)) {
-      events.push(nav("CODA", direction));
+    if (/^\s*coda\b/i.test(text)) {
+      push(nav("CODA", direction));
     }
-    if (/\bto coda\b/i.test(text) || symbols.has("to-coda")) {
-      events.push(nav("TO_CODA", direction, text));
+    if (/\bto coda\b/i.test(text)) {
+      push(nav("TO_CODA", direction, text));
     }
     if (/\bd\.\s*s\.|\bdal segno\b/i.test(text)) {
-      events.push({
+      push({
         ...nav("DS", direction, text),
         alCoda: /coda/i.test(text),
         alFine: /fine/i.test(text),
       });
     }
     if (/\bd\.\s*c\.|\bda capo\b/i.test(text)) {
-      events.push({
+      push({
         ...nav("DC", direction, text),
         alCoda: /coda/i.test(text),
         alFine: /fine/i.test(text),
       });
     }
     if (/\bfine\b/i.test(text) && !/\bd\.\s*[sc]\./i.test(text) && !/da capo|dal segno/i.test(text)) {
-      events.push(nav("FINE", direction, text));
+      push(nav("FINE", direction, text));
     }
   }
   return events;

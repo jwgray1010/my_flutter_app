@@ -1,4 +1,4 @@
-import type { MeasureInfo, NoteEvent, ParsedScore } from "@/lib/score-types";
+import type { MeasureInfo, NoteEvent, ParsedScore, RepeatMode } from "@/lib/score-types";
 import type {
   NavigationEvent,
   PlaybackChannel,
@@ -183,6 +183,27 @@ export function repeatsFromScore(score: ParsedScore): RouteMeasure[] {
       ending: ending?.ending ?? null,
     };
   });
+}
+
+/**
+ * Follow Score uses the route already stored on the score.
+ * Ignore Repeats walks the written measures once and does not expand that route again.
+ */
+export function eventsForRepeatMode(
+  score: ParsedScore,
+  mode: RepeatMode
+): { visits: PlaybackVisit[]; events: PlaybackEvent[] } {
+  const playback = score.scoreModel?.playback;
+  if (mode !== "ignore" && playback) {
+    return { visits: playback.visits, events: playback.events };
+  }
+  const route = score.measures.map((measure) => measure.displayNumber);
+  const visits = performanceVisits(score.measures, route);
+  return { visits, events: expandEvents(score.notes, score.measures, visits) };
+}
+
+export function normalizeRepeatMode(value: unknown): RepeatMode {
+  return value === "ignore" ? "ignore" : "follow-score";
 }
 
 export function refreshPlayback(score: ParsedScore) {

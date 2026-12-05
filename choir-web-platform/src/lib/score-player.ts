@@ -1,7 +1,7 @@
 import * as Tone from "tone";
-import { unisonAttackKey } from "@/lib/playback-model";
+import { eventsForRepeatMode, unisonAttackKey } from "@/lib/playback-model";
 import type { PlaybackVisit } from "@/lib/score-model";
-import type { CanonicalPartId, DirectorTempo, ParsedScore } from "@/lib/score-types";
+import type { CanonicalPartId, DirectorTempo, ParsedScore, RepeatMode } from "@/lib/score-types";
 import {
   beatAfterSeconds,
   clampRehearsalSpeed,
@@ -23,9 +23,9 @@ export interface PlaybackSnapshot {
 export class ScorePlayer {
   private readonly score: ParsedScore;
 
-  private readonly schedule: ScheduledNote[];
+  private schedule: ScheduledNote[] = [];
 
-  private readonly visits: PlaybackVisit[] | null;
+  private visits: PlaybackVisit[] | null = null;
 
   private readonly enabledParts = new Set<CanonicalPartId>([
     "SOPRANO",
@@ -85,6 +85,7 @@ export class ScorePlayer {
   private playStartTimeSec = 0;
   private tempoPercent = 100;
   private directorTempo: DirectorTempo = defaultDirectorTempo(null);
+  private repeatMode: RepeatMode = "follow-score";
   private countInMeasures: 0 | 1 | 2 = 1;
   private nextEventIndex = 0;
   private loopStartMeasure: number | null = null;
@@ -97,22 +98,27 @@ export class ScorePlayer {
     this.score = score;
     this.directorTempo = defaultDirectorTempo(score.suggestedTempoBpm);
     this.tempoPercent = this.directorTempo.rehearsalSpeedPercent;
-    const playback = score.scoreModel?.playback;
-    if (playback) {
-      this.visits = playback.visits;
-      this.schedule = playback.events.map((event) => ({
-        partId: event.partId,
-        partCanonical: event.partCanonical,
-        midi: event.midi,
-        scheduleBeat: event.scheduleBeat,
-        durationBeats: event.durationBeats,
-        velocity: event.velocity,
-        unisonGroupId: event.unisonGroupId,
-      }));
-    } else {
+    this.applyRepeatRoute();
+  }
+
+  /** Switches the stored route. Does not reprocess the score or change pitch. */
+  setRepeatMode(mode: RepeatMode) {
+    if (this.repeatMode === mode) {
+      return;
+    }
+    const measure = this.measureAtBeat(this.currentBeat);
+    this.repeatMode = mode;
+    this.applyRepeatRoute();
+    this.seekToMeasure(measure);
+    this.emitSnapshot();
+  }
+
+  private applyRepeatRoute() {
+    const playback = this.score.scoreModel?.playback;
+    if (!playback && this.repeatMode !== "ignore") {
       this.visits = null;
-      this.schedule = [...score.notes]
-        .sort((a, b) => a.startBeat - b.startBeat)
+      this.schedule = [...this.score.notes]
+        .sort((left, right) => left.startBeat - right.startBeat)
         .map((note) => ({
           partId: note.partId,
           partCanonical: note.partCanonical,
@@ -122,7 +128,35 @@ export class ScorePlayer {
           velocity: note.velocity,
           unisonGroupId: note.unisonGroupId ?? null,
         }));
+      return;
     }
+    const timed = eventsForRepeatMode(this.score, this.repeatMode);
+    this.visits = timed.visits;
+    this.schedule = timed.events.map((event) => ({
+      partId: event.partId,
+      partCanonical: event.partCanonical,
+      midi: event.midi,
+      scheduleBeat: event.scheduleBeat,
+      durationBeats: event.durationBeats,
+      velocity: event.velocity,
+      unisonGroupId: event.unisonGroupId,
+    }));
+  }
+
+  private timingScore(): ParsedScore {
+    if (this.repeatMode !== "ignore" || !this.score.scoreModel || !this.visits) {
+      return this.score;
+    }
+    return {
+      ...this.score,
+      scoreModel: {
+        ...this.score.scoreModel,
+        playback: {
+          ...this.score.scoreModel.playback,
+          visits: this.visits,
+        },
+      },
+    };
   }
 
   async initialize() {
@@ -335,11 +369,11 @@ export class ScorePlayer {
       return this.currentBeat;
     }
     const elapsedSec = Tone.now() - this.playStartTimeSec;
-    return beatAfterSeconds(this.score, this.directorTempo, this.playStartBeat, elapsedSec);
+    return beatAfterSeconds(this.timingScore(), this.directorTempo, this.playStartBeat, elapsedSec);
   }
 
   private secondsPerBeat() {
-    return secondsBetweenBeats(this.score, this.directorTempo, this.currentBeat, this.currentBeat + 1);
+    return secondsBetweenBeats(this.timingScore(), this.directorTempo, this.currentBeat, this.currentBeat + 1);
   }
 
   private startTicker() {
@@ -372,7 +406,7 @@ export class ScorePlayer {
     }
 
     const lookaheadSec = 0.2;
-    const beatWindowEnd = beatAfterSeconds(this.score, this.directorTempo, currentBeat, lookaheadSec);
+    const beatWindowEnd = beatAfterSeconds(this.timingScore(), this.directorTempo, currentBeat, lookaheadSec);
     const now = Tone.now();
 
     while (
@@ -384,11 +418,11 @@ export class ScorePlayer {
       if (!this.noteEnabled(note, true)) {
         continue;
       }
-      const when = now + Math.max(0, secondsBetweenBeats(this.score, this.directorTempo, currentBeat, note.scheduleBeat));
+      const when = now + Math.max(0, secondsBetweenBeats(this.timingScore(), this.directorTempo, currentBeat, note.scheduleBeat));
       const durSec = Math.max(
         0.04,
         secondsBetweenBeats(
-          this.score,
+          this.timingScore(),
           this.directorTempo,
           note.scheduleBeat,
           note.scheduleBeat + note.durationBeats
