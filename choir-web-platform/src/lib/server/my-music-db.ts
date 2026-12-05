@@ -3,11 +3,13 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { emptyManualCorrections, normalizeManualCorrections } from "@/lib/score-corrections";
 import { isCurrentPipeline } from "@/lib/score-model";
+import { normalizeRepeatMode } from "@/lib/playback-model";
 import { normalizeDirectorTempo } from "@/lib/tempo-playback";
 import type {
   AssignablePartId,
   CanonicalPartId,
   DirectorTempo,
+  RepeatMode,
   ManualScoreCorrections,
   OMRDiagnostics,
   ParsedScore,
@@ -44,6 +46,7 @@ type ScoreRow = {
   audiveris_musicxml_path: string | null;
   last_used_tempo_percent: number;
   director_tempo_json: string | null;
+  repeat_mode: string | null;
 };
 
 type PersistInput = {
@@ -130,6 +133,7 @@ function getDb() {
   ensureColumn(db, "saved_scores", "audiveris_mxl_path", "TEXT");
   ensureColumn(db, "saved_scores", "audiveris_musicxml_path", "TEXT");
   ensureColumn(db, "saved_scores", "director_tempo_json", "TEXT");
+  ensureColumn(db, "saved_scores", "repeat_mode", "TEXT");
 
   return db;
 }
@@ -322,7 +326,7 @@ export function listSavedScores(): SavedScoreSummary[] {
         detected_parts_json, confirmed_assignments_json, manual_corrections_json, measure_map_json,
         time_signatures_json, key_signature, tempo_bpm, recognition_provider, recognition_warnings_json,
         recognition_quality_json, recognition_log, audiveris_omr_path, audiveris_mxl_path,
-        audiveris_musicxml_path, last_used_tempo_percent, director_tempo_json
+        audiveris_musicxml_path, last_used_tempo_percent, director_tempo_json, repeat_mode
       FROM saved_scores
       ORDER BY datetime(imported_at) DESC
       `
@@ -342,7 +346,7 @@ export function getSavedScoreById(id: string): SavedScoreRecord | null {
         detected_parts_json, confirmed_assignments_json, manual_corrections_json, measure_map_json,
         time_signatures_json, key_signature, tempo_bpm, recognition_provider, recognition_warnings_json,
         recognition_quality_json, recognition_log, audiveris_omr_path, audiveris_mxl_path,
-        audiveris_musicxml_path, last_used_tempo_percent, director_tempo_json
+        audiveris_musicxml_path, last_used_tempo_percent, director_tempo_json, repeat_mode
       FROM saved_scores
       WHERE id = ?
       `
@@ -392,6 +396,7 @@ export function getSavedScoreById(id: string): SavedScoreRecord | null {
       safeParseJson<DirectorTempo | null>(row.director_tempo_json, null),
       parsedScore.suggestedTempoBpm
     ),
+    repeatMode: normalizeRepeatMode(row.repeat_mode),
     parsedScore,
     baseParsedScore,
     recognizedMusicXml: row.recognized_musicxml,
@@ -461,6 +466,19 @@ export function updateDirectorTempo(id: string, tempo: DirectorTempo) {
       new Date().toISOString(),
       id
     );
+}
+
+export function updateRepeatMode(id: string, mode: RepeatMode) {
+  const database = getDb();
+  database
+    .prepare(
+      `
+      UPDATE saved_scores
+      SET repeat_mode = ?, updated_at = ?
+      WHERE id = ?
+      `
+    )
+    .run(normalizeRepeatMode(mode), new Date().toISOString(), id);
 }
 
 export function updateDirectorPartAssignments(

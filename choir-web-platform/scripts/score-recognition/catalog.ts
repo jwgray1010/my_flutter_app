@@ -1154,6 +1154,72 @@ export const SYNTHETIC_FIXTURES: FixtureSpec[] = [
     soloCount: 0,
     unison: { measureStart: 1, measureEnd: 4, writtenAttacks: 32, soundedAttacks: 32 },
   },
+  {
+    id: "reg-ds-on-later-part",
+    title: "Dal segno and coda printed on a later part",
+    set: "regression",
+    origin: "synthetic",
+    measures: 6,
+    time: FOUR,
+    key: C_MAJOR,
+    navigation: [
+      { measure: 1, marks: ["segno"] },
+      { measure: 3, marks: ["to-coda"] },
+      { measure: 4, marks: ["ds-al-coda"] },
+      { measure: 5, marks: ["coda"] },
+    ],
+    navigationPart: "P2",
+    routeOverride: [1, 2, 3, 4, 1, 2, 3, 5, 6],
+    parts: [voicePart("P1", "Soprano", 72, 6), voicePart("P2", "Alto", 67, 6)],
+    expectedVoicing: "SA",
+    accompaniment: false,
+    soloCount: 0,
+  },
+  {
+    id: "reg-cross-voice-tie",
+    title: "Tie across voices is one attack",
+    set: "regression",
+    origin: "synthetic",
+    measures: 2,
+    time: FOUR,
+    key: C_MAJOR,
+    pageBreaks: [2],
+    parts: [
+      {
+        id: "P1",
+        name: "Soprano",
+        clefs: [TREBLE],
+        voices: [
+          {
+            voice: 1,
+            notes: [
+              { measure: 1, beat: 0, duration: 1, midi: 74 },
+              { measure: 1, beat: 3, duration: 1, midi: 72, tie: "start" },
+              { measure: 2, beat: 3, duration: 1, midi: 72 },
+            ],
+          },
+        ],
+      },
+      {
+        id: "P2",
+        name: "Alto",
+        clefs: [TREBLE],
+        voices: [
+          {
+            voice: 1,
+            notes: [
+              { measure: 1, beat: 0, duration: 1, midi: 67 },
+              { measure: 2, beat: 0, duration: 1, midi: 72, tie: "stop" },
+              { measure: 2, beat: 2, duration: 1, midi: 67 },
+            ],
+          },
+        ],
+      },
+    ],
+    expectedVoicing: "SA",
+    accompaniment: false,
+    soloCount: 0,
+  },
 ];
 
 function tiedHalves(midi: number, measures: number): NoteSpec[] {

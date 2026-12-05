@@ -99,21 +99,32 @@ export function readMusicXmlNotation(xmlText: string, sourceType: "musicxml" | "
   const tempos: TempoFact[] = [];
   const voiceDurations: VoiceDurationFact[] = [];
   const rests: RestFact[] = [];
+  const navigationRepeats = timeline.repeats.map((repeat) => ({ ...repeat }));
 
   partNodes.forEach((partNode, idx) => {
     const sourcePartId = partNode.getAttribute("id") ?? `P${idx + 1}`;
     const sourceName = partNameById.get(sourcePartId) ?? `Part ${idx + 1}`;
     const partTimeline = idx === 0 ? timeline : readPartTimeline(partNode);
     for (const direction of partTimeline.directions) {
-      if (!direction.text) {
-        continue;
+      if (direction.text) {
+        printedLabels.push({
+          partId: sourcePartId,
+          measureNumber: direction.measureNumber,
+          source: "direction",
+          text: direction.text,
+        });
       }
-      printedLabels.push({
-        partId: sourcePartId,
-        measureNumber: direction.measureNumber,
-        source: "direction",
-        text: direction.text,
-      });
+      for (const symbol of direction.symbols) {
+        printedLabels.push({
+          partId: sourcePartId,
+          measureNumber: direction.measureNumber,
+          source: "direction",
+          text: symbol,
+        });
+      }
+    }
+    if (idx > 0) {
+      mergeRepeatMeasures(navigationRepeats, partTimeline.repeats);
     }
     const staves = estimatePartStaves(partNode);
     const clefSigns = readClefSigns(partNode);
@@ -154,7 +165,11 @@ export function readMusicXmlNotation(xmlText: string, sourceType: "musicxml" | "
     }
   });
 
+  const soundingNotes = mergeCrossPartTies(notes);
+  notes.length = 0;
+  notes.push(...soundingNotes);
   populatePartRanges(parts, notes);
+  propagateEndings(navigationRepeats);
   const keyRegions = timeline.keyRegions;
   const suggestedTempoBpm = firstPrintedBpm(tempos);
   const score: ParsedScore = {
@@ -171,7 +186,7 @@ export function readMusicXmlNotation(xmlText: string, sourceType: "musicxml" | "
   };
   return {
     score,
-    repeats: timeline.repeats,
+    repeats: navigationRepeats,
     rests,
     facts: {
       credits,
@@ -183,7 +198,7 @@ export function readMusicXmlNotation(xmlText: string, sourceType: "musicxml" | "
       clefs,
       tempos,
       voiceDurations,
-      repeats: timeline.repeats,
+      repeats: navigationRepeats,
     },
   };
 }
@@ -198,6 +213,7 @@ interface RawNote {
   tieStart: boolean;
   tieStop: boolean;
   chord: boolean;
+  cue: boolean;
 }
 
 interface PartRest {
@@ -252,13 +268,14 @@ function readPartTimeline(partNode: Element): PartTimeline {
     let currentVoice = 1;
     let positioned = true;
     let lastChordStart = 0;
-    const repeat: RepeatMeasure = {
-      number: measureNumber,
-      repeatForward: false,
-      repeatBackward: false,
-      repeatTimes: 2,
-      ending: null,
-    };
+      const repeat: RepeatMeasure = {
+        number: measureNumber,
+        repeatForward: false,
+        repeatBackward: false,
+        repeatTimes: 2,
+        ending: null,
+        endingStop: false,
+      };
 
     for (const child of Array.from(measureNode.children)) {
       if (child.tagName === "attributes") {
@@ -353,8 +370,9 @@ function readPartTimeline(partNode: Element): PartTimeline {
       if (child.tagName !== "note" || child.querySelector("grace") != null) {
         continue;
       }
+      const ties = tieFlags(child);
       const cue = child.querySelector("cue") != null || child.getAttribute("size") === "cue";
-      if (cue) {
+      if (cue && !ties.start && !ties.stop) {
         continue;
       }
       const durationDivs = parseIntOr(textOf(child.querySelector("duration")), 0);
@@ -401,7 +419,6 @@ function readPartTimeline(partNode: Element): PartTimeline {
       if (written == null) {
         continue;
       }
-      const ties = tieFlags(child);
       notes.push({
         voice,
         staff,
@@ -412,6 +429,7 @@ function readPartTimeline(partNode: Element): PartTimeline {
         tieStart: ties.start,
         tieStop: ties.stop,
         chord,
+        cue,
       });
     }
 
@@ -461,32 +479,134 @@ function readPartTimeline(partNode: Element): PartTimeline {
 }
 
 function mergeTiedNotes(notes: RawNote[]): RawNote[] {
-  const open = new Map<string, RawNote>();
+  const sorted = [...notes].sort(
+    (left, right) => left.startBeat - right.startBeat || left.voice - right.voice || left.staff - right.staff || left.midi - right.midi
+  );
+  const open: RawNote[] = [];
   const merged: RawNote[] = [];
-  for (const note of notes) {
-    const key = `${note.voice}|${note.staff}|${note.midi}`;
-    const previous = open.get(key);
-    if (
-      note.tieStop &&
-      previous?.tieStart &&
-      Math.abs(previous.startBeat + previous.durationBeats - note.startBeat) < 0.02
-    ) {
+  for (const note of sorted) {
+    const match = note.tieStop ? chooseOpenTie(open, note) : -1;
+    if (match >= 0) {
+      const previous = open[match];
       previous.durationBeats += note.durationBeats;
       previous.tieStart = note.tieStart;
+      previous.cue = previous.cue && note.cue;
       if (!note.tieStart) {
-        open.delete(key);
+        open.splice(match, 1);
       }
       continue;
     }
     const copy = { ...note };
     merged.push(copy);
     if (note.tieStart) {
-      open.set(key, copy);
-    } else {
-      open.delete(key);
+      open.push(copy);
     }
   }
   return merged;
+}
+
+function chooseOpenTie(open: RawNote[], note: RawNote): number {
+  const candidates: number[] = [];
+  for (let index = 0; index < open.length; index += 1) {
+    const previous = open[index];
+    if (!previous.tieStart || previous.midi !== note.midi) {
+      continue;
+    }
+    if (Math.abs(previous.startBeat + previous.durationBeats - note.startBeat) >= 0.02) {
+      continue;
+    }
+    candidates.push(index);
+  }
+  const sameVoice = candidates.filter(
+    (index) => open[index].voice === note.voice && open[index].staff === note.staff
+  );
+  if (sameVoice.length) {
+    return sameVoice[sameVoice.length - 1];
+  }
+  const sameStaff = candidates.filter((index) => open[index].staff === note.staff);
+  if (sameStaff.length === 1) {
+    return sameStaff[0];
+  }
+  if (candidates.length === 1) {
+    return candidates[0];
+  }
+  return candidates.length ? candidates[candidates.length - 1] : -1;
+}
+
+function mergeCrossPartTies(notes: NoteEvent[]): NoteEvent[] {
+  const sorted = [...notes].sort(
+    (left, right) => left.startBeat - right.startBeat || left.midi - right.midi || left.partId.localeCompare(right.partId)
+  );
+  const open: NoteEvent[] = [];
+  const removed = new Set<NoteEvent>();
+  for (const note of sorted) {
+    if (note.tieStop) {
+      const match = open.findIndex(
+        (previous) =>
+          previous.partId !== note.partId &&
+          previous.tieStart &&
+          previous.midi === note.midi &&
+          Math.abs(previous.startBeat + previous.durationBeats - note.startBeat) < 0.02
+      );
+      if (match >= 0) {
+        const previous = open[match];
+        previous.durationBeats += note.durationBeats;
+        previous.tieStart = Boolean(note.tieStart);
+        previous.cue = Boolean(previous.cue && note.cue);
+        removed.add(note);
+        if (!note.tieStart) {
+          open.splice(match, 1);
+        }
+        continue;
+      }
+    }
+    if (note.tieStart) {
+      open.push(note);
+    }
+  }
+  return sorted
+    .filter((note) => !removed.has(note) && !note.cue)
+    .map((note) => {
+      const sounding = { ...note };
+      delete sounding.cue;
+      return sounding;
+    });
+}
+
+function mergeRepeatMeasures(into: RepeatMeasure[], extra: RepeatMeasure[]) {
+  extra.forEach((repeat, index) => {
+    const target = into[index];
+    if (!target) {
+      return;
+    }
+    if (repeat.repeatForward) {
+      target.repeatForward = true;
+    }
+    if (repeat.repeatBackward) {
+      target.repeatBackward = true;
+      target.repeatTimes = Math.max(target.repeatTimes, repeat.repeatTimes);
+    }
+    if (target.ending == null && repeat.ending != null) {
+      target.ending = repeat.ending;
+    }
+    if (repeat.endingStop) {
+      target.endingStop = true;
+    }
+  });
+}
+
+function propagateEndings(repeats: RepeatMeasure[]) {
+  let open: number | null = null;
+  for (const repeat of repeats) {
+    if (repeat.ending != null) {
+      open = repeat.ending;
+    } else if (open != null) {
+      repeat.ending = open;
+    }
+    if (repeat.endingStop) {
+      open = null;
+    }
+  }
 }
 
 function tieFlags(note: Element): { start: boolean; stop: boolean } {
@@ -517,10 +637,14 @@ function readBarline(barline: Element, repeat: RepeatMeasure) {
     }
   }
   const ending = barline.querySelector("ending");
-  if (ending && (ending.getAttribute("type") ?? "start") === "start") {
+  if (ending) {
+    const type = ending.getAttribute("type") ?? "start";
     const number = parseIntOr(ending.getAttribute("number")?.split(",")[0], Number.NaN);
-    if (Number.isFinite(number)) {
+    if (type === "start" && Number.isFinite(number)) {
       repeat.ending = number;
+    }
+    if (type === "stop" || type === "discontinue") {
+      repeat.endingStop = true;
     }
   }
 }
@@ -896,6 +1020,7 @@ function toNoteEvent(note: RawNote, part: RecognizedPart): NoteEvent {
     tieStart: note.tieStart,
     tieStop: note.tieStop,
     chord: note.chord,
+    cue: note.cue || undefined,
   };
 }
 

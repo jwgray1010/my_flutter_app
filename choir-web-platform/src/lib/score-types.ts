@@ -32,6 +32,9 @@ export type StaffAssignmentScope = "SYSTEM" | "LAYOUT_REGION" | "MATCHING_SYSTEM
 
 export type TempoMode = "follow-score" | "fixed";
 
+/** Follow Score plays the printed route once. Ignore Repeats reads each written measure once. */
+export type RepeatMode = "follow-score" | "ignore";
+
 /** Director tempo. Printed marks stay on the score and are not overwritten here. */
 export interface DirectorTempo {
   mode: TempoMode;
@@ -92,6 +95,8 @@ export interface NoteEvent {
   tieStart?: boolean;
   tieStop?: boolean;
   chord?: boolean;
+  /** Cue-size note kept only long enough to complete a printed tie. */
+  cue?: boolean;
   /** Shared unison: one sounding event may be referenced by more than one logical part. */
   unisonGroupId?: string | null;
   /** Director-confirmed musical assignment. Automatic guesses do not overwrite it. */
@@ -205,6 +210,7 @@ export interface SavedScoreSummary {
   lastUsedTempoPercent: number;
   recognitionWarnings: string[];
   directorTempo?: DirectorTempo;
+  repeatMode?: RepeatMode;
 }
 
 export interface SavedScoreRecord extends SavedScoreSummary {

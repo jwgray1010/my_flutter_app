@@ -31,6 +31,7 @@ import type {
   AssignablePartId,
   CanonicalPartId,
   DirectorTempo,
+  RepeatMode,
   MeasurePartEditEvent,
   OMRDiagnostics,
   ParsedScore,
@@ -89,6 +90,7 @@ const DURATION_OPTIONS = [
 export default function Home() {
   const [score, setScore] = useState<ParsedScore | null>(null);
   const [directorTempo, setDirectorTempo] = useState<DirectorTempo>(defaultDirectorTempo(null));
+  const [repeatMode, setRepeatMode] = useState<RepeatMode>("follow-score");
   const [diagnostics, setDiagnostics] = useState<OMRDiagnostics | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(false);
@@ -136,6 +138,8 @@ export default function Home() {
   const pendingTempoPercentRef = useRef<number | null>(null);
   const directorTempoRef = useRef(directorTempo);
   directorTempoRef.current = directorTempo;
+  const repeatModeRef = useRef<RepeatMode>("follow-score");
+  repeatModeRef.current = repeatMode;
 
   useEffect(() => {
     const storedShow = window.localStorage.getItem(SHOW_STAFF_COLORS_STORAGE_KEY);
@@ -190,6 +194,7 @@ export default function Home() {
     playerRef.current = player;
     player.setCountInMeasures(countInMeasures);
     player.setDirectorTempo(directorTempoRef.current);
+    player.setRepeatMode(repeatModeRef.current);
     pendingTempoPercentRef.current = null;
     const unsub = player.onUpdate((next) => setSnapshot(next));
     return () => {
@@ -204,6 +209,10 @@ export default function Home() {
   useEffect(() => {
     playerRef.current?.setDirectorTempo(directorTempo);
   }, [directorTempo]);
+
+  useEffect(() => {
+    playerRef.current?.setRepeatMode(repeatMode);
+  }, [repeatMode]);
 
   useEffect(() => {
     const channels = score?.scoreModel?.playback.channels ?? [];
@@ -285,6 +294,9 @@ export default function Home() {
       const tempo = item.directorTempo ?? defaultDirectorTempo(item.parsedScore.suggestedTempoBpm);
       directorTempoRef.current = tempo;
       setDirectorTempo(tempo);
+      const repeats = item.repeatMode ?? "follow-score";
+      repeatModeRef.current = repeats;
+      setRepeatMode(repeats);
       setScore(item.parsedScore);
       setCurrentScoreId(item.id);
       pendingTempoPercentRef.current = tempo.rehearsalSpeedPercent;
@@ -718,6 +730,26 @@ export default function Home() {
     setError(null);
   }, [currentScoreId, score?.suggestedTempoBpm]);
 
+  const persistRepeatMode = useCallback(async (mode: RepeatMode) => {
+    if (!currentScoreId) {
+      return;
+    }
+    const response = await fetch(`/api/my-music/${currentScoreId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "saveRepeatMode", repeatMode: mode }),
+    });
+    const body = (await response.json()) as { message?: string; item?: SavedScoreRecord };
+    if (!response.ok || !body.item) {
+      setError(body.message ?? "Could not save the repeat setting.");
+      return;
+    }
+    setLoadedScoreRecord((prev) =>
+      prev && prev.id === currentScoreId ? { ...prev, repeatMode: body.item?.repeatMode ?? mode } : prev
+    );
+    setError(null);
+  }, [currentScoreId]);
+
   const adjustTempo = (delta: number) => {
     setDirectorTempo((current) => {
       const next = {
@@ -913,6 +945,11 @@ export default function Home() {
     },
     status: feedbackMessage,
   };
+  const changeRepeatMode = (mode: RepeatMode) => {
+    repeatModeRef.current = mode;
+    setRepeatMode(mode);
+    void persistRepeatMode(mode);
+  };
 
   if (studentMode) {
     return (
@@ -969,6 +1006,8 @@ export default function Home() {
             onSelectChoirChannels={handleSelectChoirChannels}
             partColors={partColors}
             tempoSettings={tempoSettings}
+            repeatMode={repeatMode}
+            onRepeatModeChange={changeRepeatMode}
             largeButtons
           />
         </main>
@@ -1021,6 +1060,8 @@ export default function Home() {
             onSelectChoirChannels={handleSelectChoirChannels}
             partColors={partColors}
             tempoSettings={tempoSettings}
+            repeatMode={repeatMode}
+            onRepeatModeChange={changeRepeatMode}
             largeButtons
           />
         </main>
@@ -1795,6 +1836,8 @@ export default function Home() {
               onSelectChoirChannels={handleSelectChoirChannels}
               partColors={partColors}
               tempoSettings={tempoSettings}
+              repeatMode={repeatMode}
+              onRepeatModeChange={changeRepeatMode}
             />
             <div className="mt-5 rounded-xl border border-zinc-700 bg-zinc-900/35 p-3">
               <h3 className="text-sm font-semibold">Detected Parts</h3>
@@ -2107,6 +2150,8 @@ function RemoteControlPanel(props: {
     onReset: () => void;
     status: string | null;
   };
+  repeatMode: RepeatMode;
+  onRepeatModeChange: (mode: RepeatMode) => void;
 }) {
   const sizeClasses = props.largeButtons
     ? "py-5 text-lg font-semibold"
@@ -2329,6 +2374,26 @@ function RemoteControlPanel(props: {
       </div>
 
       {/* 4. TEMPO / COUNT-IN */}
+      <div className="rounded-xl border border-zinc-700 bg-zinc-900/40 p-3">
+        <label className="flex flex-col gap-1 text-xs uppercase tracking-[0.12em] text-zinc-400">
+          Repeats
+          <select
+            aria-label="Repeats"
+            value={props.repeatMode}
+            disabled={!props.scoreLoaded}
+            onChange={(event) => props.onRepeatModeChange(event.target.value as RepeatMode)}
+            className="rounded-lg border border-zinc-600 bg-zinc-950 px-2 py-2 text-sm normal-case tracking-normal text-zinc-100"
+          >
+            <option value="follow-score">Follow Score</option>
+            <option value="ignore">Ignore Repeats</option>
+          </select>
+        </label>
+        <p className="mt-2 text-xs text-zinc-500">
+          {props.repeatMode === "ignore"
+            ? "Each written measure plays once."
+            : "Playback follows the printed repeat and coda route."}
+        </p>
+      </div>
       <TempoSettings
         score={props.tempoSettings.score}
         tempo={props.tempoSettings.tempo}
