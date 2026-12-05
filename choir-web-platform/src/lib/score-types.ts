@@ -30,6 +30,15 @@ export type StaffAssignmentId = (typeof STAFF_ASSIGNMENT_IDS)[number];
 
 export type StaffAssignmentScope = "SYSTEM" | "LAYOUT_REGION" | "MATCHING_SYSTEMS";
 
+export type TempoMode = "follow-score" | "fixed";
+
+/** Director tempo. Printed marks stay on the score and are not overwritten here. */
+export interface DirectorTempo {
+  mode: TempoMode;
+  songBpm: number | null;
+  rehearsalSpeedPercent: number;
+}
+
 export interface StaffAssignmentCorrection {
   id: string;
   staffNumber: number;
@@ -115,7 +124,8 @@ export interface ParsedScore {
   parts: RecognizedPart[];
   notes: NoteEvent[];
   measures: MeasureInfo[];
-  suggestedTempoBpm: number;
+  /** First printed metronome mark. Null when the score has no number. */
+  suggestedTempoBpm: number | null;
   keySignature: string | null;
   /** Every written key signature, in order. The first matches keySignature. */
   keyRegions?: KeyRegion[];
@@ -194,6 +204,7 @@ export interface SavedScoreSummary {
   detectedParts: CanonicalPartId[];
   lastUsedTempoPercent: number;
   recognitionWarnings: string[];
+  directorTempo?: DirectorTempo;
 }
 
 export interface SavedScoreRecord extends SavedScoreSummary {

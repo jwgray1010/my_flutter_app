@@ -12,6 +12,7 @@ import {
 } from "@/lib/staff-colors";
 import { refreshPlayback } from "@/lib/playback-model";
 import { applyStaffAssignments, createStaffAssignment } from "@/lib/staff-assignments";
+import { defaultDirectorTempo, secondsBetweenBeats } from "@/lib/tempo-playback";
 import { guardLockedVoicing, interpretUnifiedScore, syncNoteCanonicals } from "@/lib/unified-pipeline";
 import { assignChoirRegisters } from "@/lib/voicing";
 import { SYNTHETIC_FIXTURES } from "./catalog";
@@ -25,6 +26,7 @@ export async function runArchitectureChecks() {
   dalCapoStopsAtFine();
   colorsLeaveTheMusicUnchanged();
   scopedStaffCorrectionStaysMusical();
+  editingBpmChangesTimingNotPitch();
   await pdfBecomesOrderedPages();
   console.log("Architecture checks passed.");
 }
@@ -403,6 +405,116 @@ function musicalSignature(score: ParsedScore) {
     navigation: model.navigationEvents.map((event) => [event.kind, event.measureNumber]),
     channels: model.playback.channels.map((channel) => [channel.group, channel.canonicalPart]),
   };
+}
+
+function editingBpmChangesTimingNotPitch() {
+  const xml = tempoScoreXml([
+    { measure: 1, sound: 60 },
+    { measure: 5, sound: 120 },
+  ]);
+  const score = interpretUnifiedScore({
+    xml,
+    sourceType: "musicxml",
+    sourceUploadType: "MUSICXML",
+    pageCount: 1,
+  });
+  const before = playbackIdentity(score);
+  const follow = defaultDirectorTempo(score.suggestedTempoBpm);
+  const whole = secondsBetweenBeats(score, follow, 0, 32);
+  const fixed90 = secondsBetweenBeats(score, { mode: "fixed", songBpm: 90, rehearsalSpeedPercent: 100 }, 0, 32);
+  const fixed180 = secondsBetweenBeats(score, { mode: "fixed", songBpm: 180, rehearsalSpeedPercent: 100 }, 0, 32);
+  const ignoredMark = secondsBetweenBeats(
+    score,
+    { mode: "fixed", songBpm: 60, rehearsalSpeedPercent: 100 },
+    16,
+    32
+  );
+  if (Math.abs(whole - 24) > 0.05) {
+    throw new Error(`Follow Score timing was ${whole}s, expected 24s.`);
+  }
+  if (Math.abs(fixed90 - 32 * (60 / 90)) > 0.05) {
+    throw new Error(`Fixed 90 BPM timing was ${fixed90}s.`);
+  }
+  if (Math.abs(fixed180 - 32 * (60 / 180)) > 0.05) {
+    throw new Error(`Fixed 180 BPM timing was ${fixed180}s.`);
+  }
+  if (Math.abs(ignoredMark - 16) > 0.05) {
+    throw new Error(`Fixed BPM still followed the printed 120 mark (${ignoredMark}s).`);
+  }
+  if (playbackIdentity(score) !== before) {
+    throw new Error("Editing BPM changed pitch or note events.");
+  }
+  if (score.rawMusicXml !== xml) {
+    throw new Error("Editing BPM reprocessed the MusicXML.");
+  }
+
+  const andante = interpretUnifiedScore({
+    xml: tempoScoreXml([{ measure: 1, words: "Andante" }]),
+    sourceType: "musicxml",
+    sourceUploadType: "MUSICXML",
+    pageCount: 1,
+  });
+  const region = andante.scoreModel?.tempoRegions[0];
+  if (andante.suggestedTempoBpm !== null || region?.bpm != null || region?.text !== "Andante") {
+    throw new Error(`Andante became a number (${andante.suggestedTempoBpm}, ${region?.bpm}, ${region?.text}).`);
+  }
+  if (JSON.stringify(andante.scoreModel?.tempoRegions).includes("88")) {
+    throw new Error("A missing tempo number was stored as 88.");
+  }
+
+  const laterMark = interpretUnifiedScore({
+    xml: tempoScoreXml([
+      { measure: 1, words: "Andante" },
+      { measure: 3, sound: 72 },
+    ]),
+    sourceType: "musicxml",
+    sourceUploadType: "MUSICXML",
+    pageCount: 1,
+  });
+  if (laterMark.suggestedTempoBpm !== 72) {
+    throw new Error(`The first printed number was ${laterMark.suggestedTempoBpm}, expected 72.`);
+  }
+  const wordRegion = laterMark.scoreModel?.tempoRegions.find((entry) => entry.startMeasure === 1);
+  if (wordRegion?.bpm != null) {
+    throw new Error("Andante was given a BPM.");
+  }
+}
+
+function playbackIdentity(score: ParsedScore) {
+  return JSON.stringify({
+    notes: score.notes.map((note) => [note.partId, note.midi, note.measureNumber, note.durationBeats, note.startBeat]),
+    events: score.scoreModel?.playback.events.map((event) => [
+      event.partId,
+      event.midi,
+      event.measureNumber,
+      event.durationBeats,
+      event.scheduleBeat,
+    ]),
+  });
+}
+
+function tempoScoreXml(marks: Array<{ measure: number; sound?: number; words?: string }>) {
+  const measures = [];
+  for (let number = 1; number <= 8; number += 1) {
+    const header =
+      number === 1
+        ? `<attributes><divisions>1</divisions><key><fifths>0</fifths><mode>major</mode></key><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>`
+        : "";
+    const mark = marks.find((entry) => entry.measure === number);
+    const direction = mark
+      ? `<direction>${mark.words ? `<direction-type><words>${mark.words}</words></direction-type>` : ""}${
+          mark.sound ? `<sound tempo="${mark.sound}"/>` : ""
+        }</direction>`
+      : "";
+    measures.push(
+      `<measure number="${number}">${header}${direction}<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type></note></measure>`
+    );
+  }
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>Soprano</part-name></score-part></part-list>
+  <part id="P1">${measures.join("")}</part>
+</score-partwise>`;
 }
 
 function blankPdf(pageCount: number): Buffer {

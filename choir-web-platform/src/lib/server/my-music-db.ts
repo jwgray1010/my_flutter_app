@@ -3,9 +3,11 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { emptyManualCorrections, normalizeManualCorrections } from "@/lib/score-corrections";
 import { isCurrentPipeline } from "@/lib/score-model";
+import { normalizeDirectorTempo } from "@/lib/tempo-playback";
 import type {
   AssignablePartId,
   CanonicalPartId,
+  DirectorTempo,
   ManualScoreCorrections,
   OMRDiagnostics,
   ParsedScore,
@@ -41,6 +43,7 @@ type ScoreRow = {
   audiveris_mxl_path: string | null;
   audiveris_musicxml_path: string | null;
   last_used_tempo_percent: number;
+  director_tempo_json: string | null;
 };
 
 type PersistInput = {
@@ -126,6 +129,7 @@ function getDb() {
   ensureColumn(db, "saved_scores", "audiveris_omr_path", "TEXT");
   ensureColumn(db, "saved_scores", "audiveris_mxl_path", "TEXT");
   ensureColumn(db, "saved_scores", "audiveris_musicxml_path", "TEXT");
+  ensureColumn(db, "saved_scores", "director_tempo_json", "TEXT");
 
   return db;
 }
@@ -243,7 +247,7 @@ export function persistSavedScore(input: PersistInput): SavedScoreRecord {
       measure_map_json: JSON.stringify(measureMap),
       time_signatures_json: JSON.stringify(timeSignatures),
       key_signature: input.parsedScore.keySignature,
-      tempo_bpm: input.parsedScore.suggestedTempoBpm,
+      tempo_bpm: input.parsedScore.suggestedTempoBpm ?? 0,
       recognition_provider: input.recognitionProvider,
       recognition_warnings_json: JSON.stringify(recognitionWarnings),
       recognition_quality_json: JSON.stringify(input.diagnostics.quality),
@@ -253,7 +257,7 @@ export function persistSavedScore(input: PersistInput): SavedScoreRecord {
       audiveris_musicxml_path: input.audiverisMusicXmlPath ?? null,
       last_used_tempo_percent: Math.max(
         50,
-        Math.min(120, Math.round(input.lastUsedTempoPercent ?? 100))
+        Math.min(150, Math.round(input.lastUsedTempoPercent ?? 100))
       ),
     });
 
@@ -301,7 +305,7 @@ export function updateSavedScoreContent(id: string, payload: UpdateScorePayload)
       JSON.stringify(measureMap),
       JSON.stringify(timeSignatures),
       payload.parsedScore.keySignature,
-      payload.parsedScore.suggestedTempoBpm,
+      payload.parsedScore.suggestedTempoBpm ?? 0,
       new Date().toISOString(),
       id
     );
@@ -318,7 +322,7 @@ export function listSavedScores(): SavedScoreSummary[] {
         detected_parts_json, confirmed_assignments_json, manual_corrections_json, measure_map_json,
         time_signatures_json, key_signature, tempo_bpm, recognition_provider, recognition_warnings_json,
         recognition_quality_json, recognition_log, audiveris_omr_path, audiveris_mxl_path,
-        audiveris_musicxml_path, last_used_tempo_percent
+        audiveris_musicxml_path, last_used_tempo_percent, director_tempo_json
       FROM saved_scores
       ORDER BY datetime(imported_at) DESC
       `
@@ -338,7 +342,7 @@ export function getSavedScoreById(id: string): SavedScoreRecord | null {
         detected_parts_json, confirmed_assignments_json, manual_corrections_json, measure_map_json,
         time_signatures_json, key_signature, tempo_bpm, recognition_provider, recognition_warnings_json,
         recognition_quality_json, recognition_log, audiveris_omr_path, audiveris_mxl_path,
-        audiveris_musicxml_path, last_used_tempo_percent
+        audiveris_musicxml_path, last_used_tempo_percent, director_tempo_json
       FROM saved_scores
       WHERE id = ?
       `
@@ -384,6 +388,10 @@ export function getSavedScoreById(id: string): SavedScoreRecord | null {
     measureCount: parsedScore.measures.length,
     detectedParts,
     lastUsedTempoPercent: row.last_used_tempo_percent,
+    directorTempo: normalizeDirectorTempo(
+      safeParseJson<DirectorTempo | null>(row.director_tempo_json, null),
+      parsedScore.suggestedTempoBpm
+    ),
     parsedScore,
     baseParsedScore,
     recognizedMusicXml: row.recognized_musicxml,
@@ -429,7 +437,30 @@ export function updateLastTempoPercent(id: string, tempoPercent: number) {
       WHERE id = ?
       `
     )
-    .run(Math.max(50, Math.min(120, Math.round(tempoPercent))), new Date().toISOString(), id);
+    .run(Math.max(50, Math.min(150, Math.round(tempoPercent))), new Date().toISOString(), id);
+}
+
+export function updateDirectorTempo(id: string, tempo: DirectorTempo) {
+  const existing = getSavedScoreById(id);
+  if (!existing) {
+    return;
+  }
+  const normalized = normalizeDirectorTempo(tempo, existing.parsedScore.suggestedTempoBpm);
+  const database = getDb();
+  database
+    .prepare(
+      `
+      UPDATE saved_scores
+      SET director_tempo_json = ?, last_used_tempo_percent = ?, updated_at = ?
+      WHERE id = ?
+      `
+    )
+    .run(
+      JSON.stringify(normalized),
+      normalized.rehearsalSpeedPercent,
+      new Date().toISOString(),
+      id
+    );
 }
 
 export function updateDirectorPartAssignments(
