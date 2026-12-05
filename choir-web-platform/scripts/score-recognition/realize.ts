@@ -94,7 +94,7 @@ function buildExpected(spec: FixtureSpec): ExpectedScore {
   let pianoEntrance: number | null = null;
 
   for (const part of spec.parts) {
-    const ids = logicalStreamIds(part);
+    const ids = logicalStreamIds(spec, part);
     if (part.piano) {
       const merged = mergeTies(soundingEvents(spec, part, part.id));
       events.push(...merged);
@@ -175,7 +175,7 @@ function routeFromSpec(spec: FixtureSpec): number[] {
   return [...first, ...second];
 }
 
-function logicalStreamIds(part: PartSpec): string[] {
+function logicalStreamIds(spec: FixtureSpec, part: PartSpec): string[] {
   if (part.piano) {
     return [part.id];
   }
@@ -184,17 +184,83 @@ function logicalStreamIds(part: PartSpec): string[] {
     return [part.id];
   }
   const multiStaff = (part.staves ?? 1) > 1;
-  return streams.map((voice) => streamId(part, voice, multiStaff));
+  return [...new Set(streams.map((voice) => streamId(spec, part, voice, multiStaff)))];
 }
 
-function streamId(part: PartSpec, voice: VoiceSpec, multiStaff: boolean): string {
+function streamId(spec: FixtureSpec, part: PartSpec, voice: VoiceSpec, multiStaff: boolean): string {
   if (part.voices.length <= 1) {
     return part.id;
+  }
+  if (multiStaff && voiceContinuesAcrossStaves(spec, part, voice.voice)) {
+    return `${part.id}:v${voice.voice}`;
   }
   if (multiStaff) {
     return `${part.id}:s${voice.staff ?? 1}:v${voice.voice}`;
   }
   return `${part.id}:v${voice.voice}`;
+}
+
+function voiceContinuesAcrossStaves(spec: FixtureSpec, part: PartSpec, voiceNumber: number): boolean {
+  const specs = part.voices.filter((voice) => voice.voice === voiceNumber);
+  const breaks = [...(spec.systemBreaks ?? []), ...(spec.pageBreaks ?? [])];
+  if (specs.length < 2 || !breaks.length) {
+    return false;
+  }
+  for (let index = 0; index < specs.length; index += 1) {
+    for (const other of specs.slice(index + 1)) {
+      if (specNotesOverlap(spec, specs[index], other)) {
+        return false;
+      }
+    }
+  }
+  const notes = specs
+    .flatMap((voice) =>
+      voice.notes
+        .filter((note) => !note.cue)
+        .map((note) => ({
+          measure: note.measure,
+          beat: measureStartBeat(spec, note.measure) + note.beat,
+          staff: voice.staff ?? 1,
+        }))
+    )
+    .sort((left, right) => left.beat - right.beat || left.staff - right.staff);
+  let previous = notes[0];
+  if (!previous) {
+    return false;
+  }
+  for (const note of notes.slice(1)) {
+    if (note.staff === previous.staff) {
+      previous = note;
+      continue;
+    }
+    const crossed = breaks.some((measure) => measure > previous.measure && measure <= note.measure);
+    if (!crossed) {
+      return false;
+    }
+    previous = note;
+  }
+  return true;
+}
+
+function specNotesOverlap(spec: FixtureSpec, leftVoice: VoiceSpec, rightVoice: VoiceSpec): boolean {
+  for (const left of leftVoice.notes) {
+    if (left.cue) {
+      continue;
+    }
+    const leftStart = measureStartBeat(spec, left.measure) + left.beat;
+    const leftEnd = leftStart + left.duration;
+    for (const right of rightVoice.notes) {
+      if (right.cue) {
+        continue;
+      }
+      const rightStart = measureStartBeat(spec, right.measure) + right.beat;
+      const rightEnd = rightStart + right.duration;
+      if (leftStart < rightEnd - 0.001 && rightStart < leftEnd - 0.001) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 interface TaggedEvent extends ExpectedEvent {
@@ -206,7 +272,7 @@ function soundingEvents(spec: FixtureSpec, part: PartSpec, partId: string): Tagg
   const multiStaff = (part.staves ?? 1) > 1;
   const events: TaggedEvent[] = [];
   for (const voice of part.voices) {
-    const id = part.piano ? part.id : streamId(part, voice, multiStaff);
+    const id = part.piano ? part.id : streamId(spec, part, voice, multiStaff);
     if (id !== partId) {
       continue;
     }
@@ -303,6 +369,12 @@ function renderPart(spec: FixtureSpec, part: PartSpec, partIndex: number): strin
 function renderMeasure(spec: FixtureSpec, part: PartSpec, measure: number, partIndex: number): string {
   const chunks: string[] = [];
   chunks.push(`    <measure number="${measure}">`);
+  if (spec.systemBreaks?.includes(measure)) {
+    chunks.push(`      <print new-system="yes"/>`);
+  }
+  if (spec.pageBreaks?.includes(measure)) {
+    chunks.push(`      <print new-page="yes"/>`);
+  }
   if (partIndex === 0) {
     const marks = spec.navigation?.find((entry) => entry.measure === measure)?.marks ?? [];
     if (marks.length) {

@@ -130,6 +130,7 @@ export function readMusicXmlNotation(xmlText: string, sourceType: "musicxml" | "
       piano: identity.piano,
       detected: identity.detected,
       pairedTexts: identity.pairedTexts,
+      breakMeasures: layoutBreakMeasures(partTimeline.prints),
       parts,
       notes,
     });
@@ -524,6 +525,19 @@ function readBarline(barline: Element, repeat: RepeatMeasure) {
   }
 }
 
+interface NoteStream {
+  staff: number;
+  voice: number;
+  notes: RawNote[];
+  measureCount: number;
+  /** One voice whose staff number changes at a system or page break. */
+  moved: boolean;
+}
+
+function layoutBreakMeasures(prints: PrintFact[]): number[] {
+  return prints.filter((print) => print.newSystem || print.newPage).map((print) => print.measureNumber);
+}
+
 function appendPartNotes(
   rawNotes: RawNote[],
   input: {
@@ -533,6 +547,7 @@ function appendPartNotes(
     piano: boolean;
     detected: PartDetection;
     pairedTexts: string[];
+    breakMeasures: number[];
     parts: RecognizedPart[];
     notes: NoteEvent[];
   }
@@ -568,18 +583,22 @@ function appendPartNotes(
     list.push(note);
     grouped.set(key, list);
   }
-  const streams = [...grouped.entries()]
-    .map(([key, streamNotes]) => {
-      const [staffText, voiceText] = key.split(":");
-      const measures = new Set(streamNotes.map((note) => note.measureNumber));
-      return {
-        staff: Number(staffText),
-        voice: Number(voiceText),
-        notes: streamNotes,
-        measureCount: measures.size,
-      };
-    })
-    .sort((a, b) => a.staff - b.staff || a.voice - b.voice);
+  const streams = mergeVoicesThatMovedStaves(
+    [...grouped.entries()]
+      .map(([key, streamNotes]) => {
+        const [staffText, voiceText] = key.split(":");
+        const measures = new Set(streamNotes.map((note) => note.measureNumber));
+        return {
+          staff: Number(staffText),
+          voice: Number(voiceText),
+          notes: streamNotes,
+          measureCount: measures.size,
+          moved: false,
+        };
+      })
+      .sort((a, b) => a.staff - b.staff || a.voice - b.voice),
+    splitByStaff ? input.breakMeasures : []
+  );
   const substantive = streams.filter((stream) => stream.notes.length >= 6 && stream.measureCount >= 3);
   const parentRole = input.detected;
   if (substantive.length < 2) {
@@ -613,12 +632,12 @@ function appendPartNotes(
       : parentRole.confident && parentRole.canonicalPart !== "UNKNOWN" && parentRole.canonicalPart !== "PIANO"
         ? parentRole
         : { canonicalPart: "UNKNOWN" as const, confident: false, isSolo: parentRole.isSolo, extraKind: parentRole.extraKind };
-    const id = splitByStaff
-      ? `${input.sourcePartId}:s${stream.staff}:v${stream.voice}`
-      : `${input.sourcePartId}:v${stream.voice}`;
-    const label = splitByStaff
-      ? `${input.sourceName} (staff ${stream.staff} voice ${stream.voice})`
-      : `${input.sourceName} (voice ${stream.voice})`;
+    const id = streamPartId(input.sourcePartId, stream, splitByStaff);
+    const label = stream.moved
+      ? `${input.sourceName} (voice ${stream.voice})`
+      : splitByStaff
+        ? `${input.sourceName} (staff ${stream.staff} voice ${stream.voice})`
+        : `${input.sourceName} (voice ${stream.voice})`;
     const part = makePart({
       id,
       sourceName: label,
@@ -641,10 +660,8 @@ function appendPartNotes(
     for (const stream of stray) {
       const host =
         selected.find((candidate) => candidate.staff === stream.staff) ?? selected[0];
-      const hostPart = input.parts.find((part) =>
-        splitByStaff
-          ? part.id === `${input.sourcePartId}:s${host.staff}:v${host.voice}`
-          : part.id === `${input.sourcePartId}:v${host.voice}`
+      const hostPart = input.parts.find(
+        (part) => part.id === streamPartId(input.sourcePartId, host, splitByStaff)
       );
       if (!hostPart) {
         continue;
@@ -654,6 +671,92 @@ function appendPartNotes(
       }
     }
   }
+}
+
+function streamPartId(sourcePartId: string, stream: NoteStream, splitByStaff: boolean): string {
+  if (stream.moved || !splitByStaff) {
+    return `${sourcePartId}:v${stream.voice}`;
+  }
+  return `${sourcePartId}:s${stream.staff}:v${stream.voice}`;
+}
+
+/**
+ * A voice that changes staff number only at a system or page break stays one
+ * logical part. Staves that sound at the same time stay separate.
+ */
+function mergeVoicesThatMovedStaves(streams: NoteStream[], breakMeasures: number[]): NoteStream[] {
+  if (!breakMeasures.length) {
+    return streams;
+  }
+  const byVoice = new Map<number, NoteStream[]>();
+  for (const stream of streams) {
+    const list = byVoice.get(stream.voice) ?? [];
+    list.push(stream);
+    byVoice.set(stream.voice, list);
+  }
+  const merged: NoteStream[] = [];
+  for (const group of byVoice.values()) {
+    if (group.length > 1 && voiceMovedAcrossBreak(group, breakMeasures)) {
+      const notes = group
+        .flatMap((stream) => stream.notes)
+        .sort((left, right) => left.startBeat - right.startBeat || left.midi - right.midi);
+      const measures = new Set(notes.map((note) => note.measureNumber));
+      merged.push({
+        staff: group[0].staff,
+        voice: group[0].voice,
+        notes,
+        measureCount: measures.size,
+        moved: true,
+      });
+      continue;
+    }
+    merged.push(...group);
+  }
+  return merged.sort((left, right) => left.staff - right.staff || left.voice - right.voice);
+}
+
+function voiceMovedAcrossBreak(group: NoteStream[], breakMeasures: number[]): boolean {
+  for (let index = 0; index < group.length; index += 1) {
+    for (const other of group.slice(index + 1)) {
+      if (notesOverlap(group[index].notes, other.notes)) {
+        return false;
+      }
+    }
+  }
+  const notes = group
+    .flatMap((stream) => stream.notes)
+    .sort((left, right) => left.startBeat - right.startBeat || left.staff - right.staff);
+  let previous = notes[0];
+  if (!previous) {
+    return false;
+  }
+  for (const note of notes.slice(1)) {
+    if (note.staff === previous.staff) {
+      previous = note;
+      continue;
+    }
+    const crossed = breakMeasures.some(
+      (measure) => measure > previous.measureNumber && measure <= note.measureNumber
+    );
+    if (!crossed) {
+      return false;
+    }
+    previous = note;
+  }
+  return true;
+}
+
+function notesOverlap(leftNotes: RawNote[], rightNotes: RawNote[]): boolean {
+  for (const left of leftNotes) {
+    const leftEnd = left.startBeat + left.durationBeats;
+    for (const right of rightNotes) {
+      const rightEnd = right.startBeat + right.durationBeats;
+      if (left.startBeat < rightEnd - 0.001 && right.startBeat < leftEnd - 0.001) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 function makePart(input: {
