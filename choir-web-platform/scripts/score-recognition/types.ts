@@ -39,6 +39,10 @@ export interface ClefSpec {
 export interface PartSpec {
   id: string;
   name: string;
+  /** MusicXML part-abbreviation. Classified only when part-name is not already a role. */
+  abbreviation?: string;
+  /** Direction words printed on this part. Measure numbers are 1-based. */
+  directionWords?: { measure: number; text: string }[];
   /** When true, every staff and voice stays one accompaniment part. */
   piano?: boolean;
   staves?: number;

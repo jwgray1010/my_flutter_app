@@ -701,6 +701,29 @@ export const SYNTHETIC_FIXTURES: FixtureSpec[] = [
     soloCount: 1,
   },
   {
+    id: "reg-later-part-labels",
+    title: "Abbreviation and direction on later parts",
+    set: "regression",
+    origin: "synthetic",
+    measures: 4,
+    time: FOUR,
+    key: C_MAJOR,
+    parts: [
+      voicePart("P1", "Soprano", 72, 4),
+      {
+        ...voicePart("P2", "Voice", 67, 4),
+        abbreviation: "A.",
+      },
+      {
+        ...voicePart("P3", "Voice", 55, 4, { clef: BASS }),
+        directionWords: [{ measure: 1, text: "Tenor" }],
+      },
+    ],
+    expectedVoicing: "SAT",
+    accompaniment: false,
+    soloCount: 0,
+  },
+  {
     id: "reg-two-part-labels",
     title: "Generic upper and lower parts",
     set: "regression",
