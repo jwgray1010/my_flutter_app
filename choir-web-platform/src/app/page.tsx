@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StaffAssignmentEditor } from "@/components/staff-assignment-editor";
 import { StaffColorPreference } from "@/components/staff-color-preference";
+import { TempoSettings } from "@/components/tempo-settings";
 import { ScorePlayer, type PlaybackSnapshot } from "@/lib/score-player";
 import {
   DEFAULT_STAFF_COLOR_PALETTE,
@@ -25,9 +26,11 @@ import {
   type PlaybackChannel,
   type StaffLayoutId,
 } from "@/lib/score-model";
+import { clampRehearsalSpeed, defaultDirectorTempo } from "@/lib/tempo-playback";
 import type {
   AssignablePartId,
   CanonicalPartId,
+  DirectorTempo,
   MeasurePartEditEvent,
   OMRDiagnostics,
   ParsedScore,
@@ -85,6 +88,7 @@ const DURATION_OPTIONS = [
 
 export default function Home() {
   const [score, setScore] = useState<ParsedScore | null>(null);
+  const [directorTempo, setDirectorTempo] = useState<DirectorTempo>(defaultDirectorTempo(null));
   const [diagnostics, setDiagnostics] = useState<OMRDiagnostics | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(false);
@@ -130,6 +134,8 @@ export default function Home() {
   const replaceInputRef = useRef<HTMLInputElement>(null);
   const playerRef = useRef<ScorePlayer | null>(null);
   const pendingTempoPercentRef = useRef<number | null>(null);
+  const directorTempoRef = useRef(directorTempo);
+  directorTempoRef.current = directorTempo;
 
   useEffect(() => {
     const storedShow = window.localStorage.getItem(SHOW_STAFF_COLORS_STORAGE_KEY);
@@ -183,10 +189,8 @@ export default function Home() {
     playerRef.current?.dispose();
     playerRef.current = player;
     player.setCountInMeasures(countInMeasures);
-    if (pendingTempoPercentRef.current != null) {
-      player.setTempoPercent(pendingTempoPercentRef.current);
-      pendingTempoPercentRef.current = null;
-    }
+    player.setDirectorTempo(directorTempoRef.current);
+    pendingTempoPercentRef.current = null;
     const unsub = player.onUpdate((next) => setSnapshot(next));
     return () => {
       unsub();
@@ -196,6 +200,10 @@ export default function Home() {
       }
     };
   }, [countInMeasures, score]);
+
+  useEffect(() => {
+    playerRef.current?.setDirectorTempo(directorTempo);
+  }, [directorTempo]);
 
   useEffect(() => {
     const channels = score?.scoreModel?.playback.channels ?? [];
@@ -274,9 +282,12 @@ export default function Home() {
       setLoadedScoreRecord(item);
       setAssignmentDraft({ ...item.directorConfirmedPartAssignments });
       setSelectedParts(defaultSelectedPartsFromScore(item.parsedScore));
+      const tempo = item.directorTempo ?? defaultDirectorTempo(item.parsedScore.suggestedTempoBpm);
+      directorTempoRef.current = tempo;
+      setDirectorTempo(tempo);
       setScore(item.parsedScore);
       setCurrentScoreId(item.id);
-      pendingTempoPercentRef.current = item.lastUsedTempoPercent;
+      pendingTempoPercentRef.current = tempo.rehearsalSpeedPercent;
       setDiagnostics({
         lowConfidence: item.recognitionWarnings.length > 0,
         warnings: item.recognitionWarnings,
@@ -645,24 +656,77 @@ export default function Home() {
     playerRef.current?.setLoopRange(start, end);
   };
 
-  const persistTempoPercent = useCallback(
-    async (tempoPercent: number) => {
-      if (!currentScoreId) {
-        return;
-      }
-      await fetch(`/api/my-music/${currentScoreId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "updateTempo", tempoPercent }),
-      });
-    },
-    [currentScoreId]
-  );
+  const saveDirectorTempo = useCallback(async () => {
+    if (!currentScoreId) {
+      return;
+    }
+    const response = await fetch(`/api/my-music/${currentScoreId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "saveTempo",
+        mode: directorTempo.mode,
+        songBpm: directorTempo.songBpm,
+        rehearsalSpeedPercent: directorTempo.rehearsalSpeedPercent,
+      }),
+    });
+    const body = (await response.json()) as { message?: string; item?: SavedScoreRecord };
+    if (!response.ok || !body.item) {
+      setError(body.message ?? "Could not save tempo.");
+      return;
+    }
+    setLoadedScoreRecord((prev) =>
+      prev && prev.id === currentScoreId
+        ? {
+            ...prev,
+            directorTempo: body.item?.directorTempo,
+            lastUsedTempoPercent: body.item?.lastUsedTempoPercent ?? prev.lastUsedTempoPercent,
+          }
+        : prev
+    );
+    setFeedbackMessage("Tempo saved.");
+    setError(null);
+  }, [currentScoreId, directorTempo]);
+
+  const resetDirectorTempo = useCallback(async () => {
+    const next = defaultDirectorTempo(score?.suggestedTempoBpm ?? null);
+    directorTempoRef.current = next;
+    setDirectorTempo(next);
+    if (!currentScoreId) {
+      return;
+    }
+    const response = await fetch(`/api/my-music/${currentScoreId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "resetTempo" }),
+    });
+    const body = (await response.json()) as { message?: string; item?: SavedScoreRecord };
+    if (!response.ok || !body.item) {
+      setError(body.message ?? "Could not reset tempo.");
+      return;
+    }
+    setLoadedScoreRecord((prev) =>
+      prev && prev.id === currentScoreId
+        ? {
+            ...prev,
+            directorTempo: body.item?.directorTempo,
+            lastUsedTempoPercent: body.item?.lastUsedTempoPercent ?? 100,
+          }
+        : prev
+    );
+    setFeedbackMessage("Tempo reset to the printed score.");
+    setError(null);
+  }, [currentScoreId, score?.suggestedTempoBpm]);
 
   const adjustTempo = (delta: number) => {
-    playerRef.current?.adjustTempoPercent(delta);
-    const nextTempo = Math.max(50, Math.min(120, Math.round(snapshot.tempoPercent + delta)));
-    void persistTempoPercent(nextTempo);
+    setDirectorTempo((current) => {
+      const next = {
+        ...current,
+        rehearsalSpeedPercent: clampRehearsalSpeed(current.rehearsalSpeedPercent + delta),
+      };
+      directorTempoRef.current = next;
+      return next;
+    });
   };
 
   const savePartAssignments = async (assignments: Record<string, AssignablePartId>) => {
@@ -834,6 +898,22 @@ export default function Home() {
       ? "READY TO REHEARSE"
       : "UPLOAD SCORE";
 
+  const tempoSettings = {
+    score,
+    tempo: directorTempo,
+    onChange: (tempo: DirectorTempo) => {
+      directorTempoRef.current = tempo;
+      setDirectorTempo(tempo);
+    },
+    onSave: () => {
+      void saveDirectorTempo();
+    },
+    onReset: () => {
+      void resetDirectorTempo();
+    },
+    status: feedbackMessage,
+  };
+
   if (studentMode) {
     return (
       <div className="min-h-screen bg-[#16181d] px-4 py-6 text-zinc-100">
@@ -888,6 +968,7 @@ export default function Home() {
             onToggleChannel={handleToggleChannel}
             onSelectChoirChannels={handleSelectChoirChannels}
             partColors={partColors}
+            tempoSettings={tempoSettings}
             largeButtons
           />
         </main>
@@ -939,6 +1020,7 @@ export default function Home() {
             onToggleChannel={handleToggleChannel}
             onSelectChoirChannels={handleSelectChoirChannels}
             partColors={partColors}
+            tempoSettings={tempoSettings}
             largeButtons
           />
         </main>
@@ -1712,6 +1794,7 @@ export default function Home() {
               onToggleChannel={handleToggleChannel}
               onSelectChoirChannels={handleSelectChoirChannels}
               partColors={partColors}
+              tempoSettings={tempoSettings}
             />
             <div className="mt-5 rounded-xl border border-zinc-700 bg-zinc-900/35 p-3">
               <h3 className="text-sm font-semibold">Detected Parts</h3>
@@ -2016,6 +2099,14 @@ function RemoteControlPanel(props: {
   onSelectChoirChannels?: () => void;
   partColors?: Record<string, string> | null;
   largeButtons?: boolean;
+  tempoSettings: {
+    score: ParsedScore | null;
+    tempo: DirectorTempo;
+    onChange: (tempo: DirectorTempo) => void;
+    onSave: () => void;
+    onReset: () => void;
+    status: string | null;
+  };
 }) {
   const sizeClasses = props.largeButtons
     ? "py-5 text-lg font-semibold"
@@ -2238,6 +2329,14 @@ function RemoteControlPanel(props: {
       </div>
 
       {/* 4. TEMPO / COUNT-IN */}
+      <TempoSettings
+        score={props.tempoSettings.score}
+        tempo={props.tempoSettings.tempo}
+        onChange={props.tempoSettings.onChange}
+        onSave={props.tempoSettings.onSave}
+        onReset={props.tempoSettings.onReset}
+        status={props.tempoSettings.status}
+      />
       <div className="rounded-xl border border-zinc-700 bg-zinc-900/40 p-3">
         <p className="mb-2 text-sm font-semibold tracking-[0.08em] text-zinc-300">TEMPO</p>
         <div className="grid grid-cols-2 gap-3">

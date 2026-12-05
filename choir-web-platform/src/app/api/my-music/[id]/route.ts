@@ -4,6 +4,7 @@ import {
   getSavedScoreById,
   renameSavedScore,
   updateSavedScoreContent,
+  updateDirectorTempo,
   updateLastTempoPercent,
 } from "@/lib/server/my-music-db";
 import { randomUUID } from "node:crypto";
@@ -20,8 +21,9 @@ import {
   isStaffAssignmentId,
   isStaffAssignmentScope,
 } from "@/lib/staff-assignments";
+import { defaultDirectorTempo, normalizeDirectorTempo } from "@/lib/tempo-playback";
 import { applyDirectorVoicing } from "@/lib/unified-pipeline";
-import type { AssignablePartId, MeasurePartEditEvent, StaffAssignmentId, StaffAssignmentScope } from "@/lib/score-types";
+import type { AssignablePartId, DirectorTempo, MeasurePartEditEvent, StaffAssignmentId, StaffAssignmentScope, TempoMode } from "@/lib/score-types";
 
 export const runtime = "nodejs";
 
@@ -55,6 +57,15 @@ export async function PATCH(
     | {
         action: "updateTempo";
         tempoPercent: number;
+      }
+    | {
+        action: "saveTempo";
+        mode: TempoMode;
+        songBpm: number | null;
+        rehearsalSpeedPercent: number;
+      }
+    | {
+        action: "resetTempo";
       }
     | {
         action: "updateAssignments";
@@ -157,6 +168,23 @@ export async function PATCH(
     });
     const updated = getSavedScoreById(id);
     return NextResponse.json({ item: updated });
+  }
+
+  if (body.action === "saveTempo" || body.action === "resetTempo") {
+    const printed = existing.parsedScore.suggestedTempoBpm;
+    const tempo: DirectorTempo =
+      body.action === "resetTempo"
+        ? defaultDirectorTempo(printed)
+        : normalizeDirectorTempo(
+            {
+              mode: body.mode,
+              songBpm: body.songBpm,
+              rehearsalSpeedPercent: body.rehearsalSpeedPercent,
+            },
+            printed
+          );
+    updateDirectorTempo(id, tempo);
+    return NextResponse.json({ item: getSavedScoreById(id) });
   }
 
   if (body.action === "rename") {

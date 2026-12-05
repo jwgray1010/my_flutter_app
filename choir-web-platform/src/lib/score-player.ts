@@ -1,7 +1,13 @@
 import * as Tone from "tone";
 import { unisonAttackKey } from "@/lib/playback-model";
 import type { PlaybackVisit } from "@/lib/score-model";
-import type { CanonicalPartId, ParsedScore } from "@/lib/score-types";
+import type { CanonicalPartId, DirectorTempo, ParsedScore } from "@/lib/score-types";
+import {
+  beatAfterSeconds,
+  clampRehearsalSpeed,
+  defaultDirectorTempo,
+  secondsBetweenBeats,
+} from "@/lib/tempo-playback";
 
 export interface PlaybackSnapshot {
   isPlaying: boolean;
@@ -78,6 +84,7 @@ export class ScorePlayer {
   private playStartBeat = 0;
   private playStartTimeSec = 0;
   private tempoPercent = 100;
+  private directorTempo: DirectorTempo = defaultDirectorTempo(null);
   private countInMeasures: 0 | 1 | 2 = 1;
   private nextEventIndex = 0;
   private loopStartMeasure: number | null = null;
@@ -88,6 +95,8 @@ export class ScorePlayer {
 
   constructor(score: ParsedScore) {
     this.score = score;
+    this.directorTempo = defaultDirectorTempo(score.suggestedTempoBpm);
+    this.tempoPercent = this.directorTempo.rehearsalSpeedPercent;
     const playback = score.scoreModel?.playback;
     if (playback) {
       this.visits = playback.visits;
@@ -154,19 +163,29 @@ export class ScorePlayer {
     };
   }
 
-  setTempoPercent(value: number) {
-    const clamped = Math.max(50, Math.min(120, Math.round(value)));
-    if (this.tempoPercent === clamped) {
-      return;
-    }
+  setDirectorTempo(tempo: DirectorTempo) {
+    const next = {
+      ...tempo,
+      rehearsalSpeedPercent: clampRehearsalSpeed(tempo.rehearsalSpeedPercent),
+    };
     if (this.isPlaying) {
       const nowBeat = this.nowBeat();
       this.playStartBeat = nowBeat;
       this.playStartTimeSec = Tone.now();
       this.currentBeat = nowBeat;
     }
-    this.tempoPercent = clamped;
+    this.directorTempo = next;
+    this.tempoPercent = next.rehearsalSpeedPercent;
     this.emitSnapshot();
+  }
+
+  /** Rehearsal speed, 50% to 150%. Does not rebuild notes or change pitch. */
+  setTempoPercent(value: number) {
+    const clamped = clampRehearsalSpeed(value);
+    if (this.tempoPercent === clamped && this.directorTempo.rehearsalSpeedPercent === clamped) {
+      return;
+    }
+    this.setDirectorTempo({ ...this.directorTempo, rehearsalSpeedPercent: clamped });
   }
 
   adjustTempoPercent(delta: number) {
@@ -316,12 +335,11 @@ export class ScorePlayer {
       return this.currentBeat;
     }
     const elapsedSec = Tone.now() - this.playStartTimeSec;
-    return this.playStartBeat + elapsedSec / this.secondsPerBeat();
+    return beatAfterSeconds(this.score, this.directorTempo, this.playStartBeat, elapsedSec);
   }
 
   private secondsPerBeat() {
-    const effectiveBpm = this.score.suggestedTempoBpm * (this.tempoPercent / 100);
-    return 60 / Math.max(1, effectiveBpm);
+    return secondsBetweenBeats(this.score, this.directorTempo, this.currentBeat, this.currentBeat + 1);
   }
 
   private startTicker() {
@@ -354,8 +372,7 @@ export class ScorePlayer {
     }
 
     const lookaheadSec = 0.2;
-    const lookaheadBeats = lookaheadSec / this.secondsPerBeat();
-    const beatWindowEnd = currentBeat + lookaheadBeats;
+    const beatWindowEnd = beatAfterSeconds(this.score, this.directorTempo, currentBeat, lookaheadSec);
     const now = Tone.now();
 
     while (
@@ -367,9 +384,16 @@ export class ScorePlayer {
       if (!this.noteEnabled(note, true)) {
         continue;
       }
-      const offsetBeats = note.scheduleBeat - currentBeat;
-      const when = now + Math.max(0, offsetBeats * this.secondsPerBeat());
-      const durSec = Math.max(0.04, note.durationBeats * this.secondsPerBeat());
+      const when = now + Math.max(0, secondsBetweenBeats(this.score, this.directorTempo, currentBeat, note.scheduleBeat));
+      const durSec = Math.max(
+        0.04,
+        secondsBetweenBeats(
+          this.score,
+          this.directorTempo,
+          note.scheduleBeat,
+          note.scheduleBeat + note.durationBeats
+        )
+      );
       this.synthFor(note.partCanonical).triggerAttackRelease(
         Tone.Frequency(note.midi, "midi").toFrequency(),
         durSec,

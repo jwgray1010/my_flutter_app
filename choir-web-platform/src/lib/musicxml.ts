@@ -90,7 +90,6 @@ export function readMusicXmlNotation(xmlText: string, sourceType: "musicxml" | "
 
   const timeline = readPartTimeline(partNodes[0]);
   const rehearsalMarks = readRehearsalMarks(partNodes[0]);
-  const suggestedTempoBpm = readTempoHint(partNodes[0]) ?? 88;
   const notes: NoteEvent[] = [];
   const parts: RecognizedPart[] = [];
   const staffKeys: StaffKeyFact[] = [];
@@ -157,6 +156,7 @@ export function readMusicXmlNotation(xmlText: string, sourceType: "musicxml" | "
 
   populatePartRanges(parts, notes);
   const keyRegions = timeline.keyRegions;
+  const suggestedTempoBpm = firstPrintedBpm(tempos);
   const score: ParsedScore = {
     title: scoreTitle || "Untitled score",
     sourceType,
@@ -327,14 +327,12 @@ function readPartTimeline(partNode: Element): PartTimeline {
           symbols,
         });
         const tempoText = child.querySelector("sound")?.getAttribute("tempo");
-        const tempo = parseIntOr(tempoText, Number.NaN);
-        const metronome = textOf(child.querySelector("per-minute"));
-        if (Number.isFinite(tempo) || metronome) {
-          tempos.push({
-            measureNumber,
-            bpm: Number.isFinite(tempo) ? tempo : parseIntOr(metronome, Number.NaN) || null,
-            text: words[0] ?? null,
-          });
+        const soundBpm = parseIntOr(tempoText, Number.NaN);
+        const metronomeBpm = parseIntOr(textOf(child.querySelector("per-minute")), Number.NaN);
+        const bpm = positiveTempo(soundBpm) ?? positiveTempo(metronomeBpm);
+        const text = words.join(" ").trim() || null;
+        if (bpm != null || (text && isTempoText(text))) {
+          tempos.push({ measureNumber, bpm, text });
         }
         continue;
       }
@@ -1005,18 +1003,18 @@ function readRehearsalMarks(partNode: Element) {
   return marks;
 }
 
-function readTempoHint(partNode: Element) {
-  const measures = elementChildrenByTag(partNode, "measure");
-  for (const measure of measures) {
-    const directions = elementChildrenByTag(measure, "direction");
-    for (const direction of directions) {
-      const tempo = parseIntOr(direction.querySelector("sound")?.getAttribute("tempo"), Number.NaN);
-      if (Number.isFinite(tempo) && tempo > 20 && tempo < 250) {
-        return tempo;
-      }
-    }
-  }
-  return null;
+function firstPrintedBpm(tempos: TempoFact[]): number | null {
+  return tempos.find((tempo) => tempo.bpm != null && tempo.bpm > 0)?.bpm ?? null;
+}
+
+function positiveTempo(value: number): number | null {
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function isTempoText(text: string): boolean {
+  return /\b(andante|andantino|allegretto|allegro|adagio|larghetto|largo|lento|moderato|prestissimo|presto|vivace|grave|maestoso|a tempo|tempo primo|tempo)\b/i.test(
+    text
+  );
 }
 
 function describeKeySignature(fifths: number, mode: "major" | "minor") {
